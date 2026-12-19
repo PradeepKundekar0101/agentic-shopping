@@ -266,6 +266,8 @@ def product(product_id: str, user: User):
 # ---------------------------------------------------------------- confirm (HITL for T2)
 class ConfirmIn(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=200)
+    # The shopper saw the guard model's warning and chose to order anyway. Code policy still has to pass.
+    accept_warning: bool = False
 
 
 def _cart_line(conn, cart_id: str) -> Line | None:
@@ -369,8 +371,15 @@ def confirm(cart_id: str, body: ConfirmIn, user: User):
                     return {"status": "review", "policy": pol,
                             "message": f"Sent to a human for review (#{rid}): {verdict.reason}"}
                 if verdict.decision == "block":
-                    conn.commit()
-                    return {"status": "blocked", "policy": pol, "message": f"Not placed: {verdict.reason}"}
+                    if not body.accept_warning:  # a judgment call, not a rule: the shopper decides, once warned
+                        conn.commit()
+                        return {"status": "warning", "policy": pol,
+                                "message": verdict.shopper_note or "This may not match what you asked for."}
+                    policy.audit(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
+                                 actor="shopper", action="reserve_and_order",
+                                 d=d.model_copy(update={"decision": "allow", "reason": "shopper ordered despite the "
+                                                        f"guard model's warning: {verdict.reason}"}),
+                                 extra={"cart_id": cart_id, "accepted_warning": verdict.model_dump()})
                 ctx.grants.add(("reserve_and_order", cart_id))
                 out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=body.idempotency_key)
                 root.update(output=out.model_dump())

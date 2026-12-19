@@ -38,12 +38,16 @@ Answer:
 Words about the shopper's own face ("wide face", "round face") describe their face, not the frame: a
 rectangle frame for a round face is not a contradiction.
 Mid-conversation changes count: the latest message wins on the field it changes ("nahi, brown chahiye").
-Give a one-sentence reason."""
+Give a one-sentence reason for the audit log. For block or escalate, also write shopper_note: one short,
+friendly sentence to the shopper in plain words (no field names, codes or numbers like eta_days), saying what
+may not match what they asked, e.g. "This arrives in 4 days, after the Friday you asked for." For allow, leave
+it empty."""
 
 
 class Verdict(BaseModel):
     decision: Literal["allow", "block", "escalate"]
     reason: str = Field(description="one sentence")
+    shopper_note: str = Field("", description="block/escalate only: one plain sentence for the shopper")
 
 
 def shopper_messages(conn: psycopg.Connection, cart_id: str) -> list[str]:

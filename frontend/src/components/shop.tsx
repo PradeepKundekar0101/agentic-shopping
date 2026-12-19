@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, ThumbsDown, ThumbsUp, TriangleAlert } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 import {
   AlertDialog,
@@ -50,9 +50,10 @@ const RULE_LABELS: Record<string, string> = {
 function useConfirm(cartId: string) {
   const key = useRef<string | null>(null); // one key per purchase intent, reused on retry
   return useMutation({
-    mutationFn: () => {
+    // acceptWarning: the shopper read the guard model's warning and orders anyway (code rules still apply)
+    mutationFn: (acceptWarning: boolean) => {
       key.current ??= crypto.randomUUID();
-      return api.confirm(cartId, key.current);
+      return api.confirm(cartId, key.current, acceptWarning);
     },
   });
 }
@@ -108,6 +109,7 @@ function OrderConfirmDialog({ option, confirm }: { option: CartOption; confirm: 
   const { line } = option;
   const status = confirm.data?.status;
   const done = status === "placed" || status === "already_placed" || status === "review";
+  const warned = status === "warning";
   return (
     <AlertDialog open={confirmCartId === option.cart_id} onOpenChange={(open) => !open && setConfirmCartId(null)}>
       <AlertDialogContent className="gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-md">
@@ -143,7 +145,8 @@ function OrderConfirmDialog({ option, confirm }: { option: CartOption; confirm: 
             </>
           )}
 
-          {confirm.data && (
+          {warned && <Warning message={confirm.data!.message} className="text-sm" />}
+          {confirm.data && !warned && (
             <p
               role="status"
               className={cn(
@@ -164,9 +167,9 @@ function OrderConfirmDialog({ option, confirm }: { option: CartOption; confirm: 
         <AlertDialogFooter className="mx-0 mb-0 border-t-[0.5px] border-lk-border bg-white px-5 py-4">
           <AlertDialogCancel className="h-9">{done ? "Done" : "Not now"}</AlertDialogCancel>
           {!done && (
-            <Button className="h-9 font-semibold" disabled={confirm.isPending} onClick={() => confirm.mutate()}>
+            <Button className="h-9 font-semibold" disabled={confirm.isPending} onClick={() => confirm.mutate(warned)}>
               {confirm.isPending && <Spinner />}
-              Place COD order · {rupees(line.total)}
+              {warned ? "Place order anyway" : "Place COD order"} · {rupees(line.total)}
             </Button>
           )}
         </AlertDialogFooter>
@@ -428,14 +431,17 @@ function Row({
 
 function ConfirmButton({ confirm }: { confirm: Confirm }) {
   const status = confirm.data?.status;
+  const warned = status === "warning";
   const label =
     status === "placed" || status === "already_placed"
       ? "Order placed"
       : status === "review"
         ? "Sent for review"
-        : "Place COD order";
-  // Only a sold-out or blocked answer may be retried; a placed or reviewed order is final here.
-  const final = label !== "Place COD order";
+        : warned
+          ? "Place order anyway"
+          : "Place COD order";
+  // A placed or reviewed order is final here; a warning, sold-out or blocked answer may be tried again.
+  const final = status === "placed" || status === "already_placed" || status === "review";
   return (
     <div className="flex flex-col gap-2">
       <Button
@@ -445,7 +451,7 @@ function ConfirmButton({ confirm }: { confirm: Confirm }) {
           final && (status === "review" ? "bg-lk-orange" : "bg-lk-green"),
         )}
         disabled={confirm.isPending || final}
-        onClick={() => confirm.mutate()}
+        onClick={() => confirm.mutate(warned)}
       >
         {confirm.isPending ? <Spinner /> : final && <Check />}
         {label}
@@ -455,8 +461,27 @@ function ConfirmButton({ confirm }: { confirm: Confirm }) {
           {confirm.error.message}
         </p>
       )}
-      {confirm.data && !final && <ConfirmNote result={confirm.data} />}
+      {warned && <Warning message={confirm.data!.message} />}
+      {confirm.data && !final && !warned && <ConfirmNote result={confirm.data} />}
       {confirm.data && final && <p className="text-xs text-lk-faint">{confirm.data.message}</p>}
+    </div>
+  );
+}
+
+/** The guard model's doubt, as advice: the shopper decides. */
+function Warning({ message, className }: { message: string; className?: string }) {
+  return (
+    <div
+      role="status"
+      className={cn(
+        "flex items-start gap-2 rounded-md border-[0.5px] border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-900",
+        className,
+      )}
+    >
+      <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0 text-amber-600" />
+      <span>
+        {message} <span className="text-amber-800/80">Everything else checks out, so it&apos;s your call.</span>
+      </span>
     </div>
   );
 }

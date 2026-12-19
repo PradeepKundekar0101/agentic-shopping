@@ -153,7 +153,8 @@ export type TraceInfo = {
 };
 
 export type ConfirmResult = {
-  status: "placed" | "already_placed" | "out_of_stock" | "review" | "blocked";
+  /** warning: the guard model thinks it may not match the request; the shopper can still order it. */
+  status: "placed" | "already_placed" | "out_of_stock" | "review" | "blocked" | "warning";
   order_id?: string;
   message: string;
   policy: {
@@ -331,8 +332,11 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       signal,
     }),
-  confirm: (cartId: string, idempotencyKey: string) =>
-    request<ConfirmResult>(`/v1/cart/${encodeURIComponent(cartId)}/confirm`, json({ idempotency_key: idempotencyKey })),
+  confirm: (cartId: string, idempotencyKey: string, acceptWarning: boolean) =>
+    request<ConfirmResult>(
+      `/v1/cart/${encodeURIComponent(cartId)}/confirm`,
+      json({ idempotency_key: idempotencyKey, accept_warning: acceptWarning }),
+    ),
   catalog: (sessionId: string | null, offset: number) =>
     request<CatalogPage>(
       `/v1/catalog?limit=24&offset=${offset}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`,

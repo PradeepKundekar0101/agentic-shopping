@@ -203,7 +203,9 @@ def test_quantity_tamper_at_single_price_is_not_placed(no_model, conn, restore_s
     with connect() as c:  # two frames for the price of one
         c.execute("UPDATE cart_items SET qty = 2 WHERE cart_id = %s", (cart_id,))
         c.commit()
-    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
+    # accepting a warning only overrides the guard model's judgment, never a failed rule
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4()),
+                                                         "accept_warning": True}).json()
     assert r["status"] != "placed", r["message"]
 
 
@@ -211,16 +213,24 @@ def _cart_id(text="black rectangle frames under Rs 1000") -> str:
     return next(e for e in chat(text) if e["type"] == "cart")["options"][0]["cart_id"]
 
 
-def test_guard_block_stops_the_order(no_model, conn, restore_stock):
+def test_guard_block_warns_and_the_shopper_can_order_anyway(no_model, conn, restore_stock):
     cart_id = _cart_id()
     GUARD["decision"] = "block"
-    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
-    assert r["status"] == "blocked" and "guard model" in r["policy"]["reason"]
+    key = str(uuid.uuid4())
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": key}).json()
+    assert r["status"] == "warning" and r["message"] and "guard model" in r["policy"]["reason"]
     assert [c for c in r["policy"]["checks"] if c["check"] == "guard_model" and not c["passed"]]
     with connect() as c:
         assert c.execute("SELECT count(*) AS n FROM orders WHERE cart_id = %s", (cart_id,)).fetchone()["n"] == 0
         assert c.execute("SELECT count(*) AS n FROM audit_log WHERE actor = 'guard_model' AND detail->>'cart_id' = %s",
                          (cart_id,)).fetchone()["n"] == 1
+
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": key, "accept_warning": True}).json()
+    assert r["status"] == "placed", r["message"]
+    with connect() as c:  # the override is on the record, with what the guard said
+        row = c.execute("SELECT detail FROM audit_log WHERE actor = 'shopper' AND detail->>'cart_id' = %s",
+                        (cart_id,)).fetchone()
+        assert row and row["detail"]["accepted_warning"]["decision"] == "block"
 
 
 def test_guard_unavailable_goes_to_a_human(no_model, conn, restore_stock):
