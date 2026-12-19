@@ -6,26 +6,26 @@ One schema, one seed script, works on any Postgres (local Docker, RDS, Supabase)
 
 ```bash
 # 1. Build the derived tables from the organisers' CSV (stays on your laptop)
-python3 scripts/gen_synthetic.py ~/Downloads/odin_synthetic_customers_real_catalog.csv data/generated
+python3 scripts/gen_synthetic.py ~/Downloads/odin_synthetic_customers_real_catalog.csv ../data/generated
 
 # 2. Start local Postgres, create the schema, load everything
 ./scripts/db_up.sh
-# -> DATABASE_URL=postgres://postgres:postgres@localhost:5432/lenskart
+# -> DATABASE_URL=postgres://postgres:postgres@localhost:5433/lenskart
 ```
 
 ## Use a different Postgres (RDS in us-east-1, Supabase, ...)
 
 ```bash
 export DATABASE_URL='postgres://user:pass@host:5432/dbname'
-./scripts/seed.sh data/generated
+./scripts/seed.sh ../data/generated
 ```
 
 ## Load new data (for example, the organisers' real stock / offers files)
 
-Put the CSVs in a folder under `data/` with the same file names and columns, then:
+Put the CSVs in a folder under the repo-root `data/` with the same file names and columns, then:
 
 ```bash
-./scripts/seed.sh data/<that_folder>
+./scripts/seed.sh ../data/<that_folder>
 ```
 
 Column order in the CSV does not matter: the loader reads each header.

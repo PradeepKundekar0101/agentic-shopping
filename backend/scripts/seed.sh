@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Load a folder of CSVs (+ practice_requests.jsonl) into Postgres. Safe to re-run: it replaces the data.
 #
-#   ./scripts/seed.sh [data_dir]           # default: data/generated
+#   ./scripts/seed.sh [data_dir]           # default: ../data/generated (repo-root data/)
 #
 # Where it connects:
 #   - DATABASE_URL set  -> uses your local psql with that URL (RDS, Supabase, any Postgres)
@@ -9,14 +9,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DATA_DIR="${1:-data/generated}"
+DATA_DIR="${1:-../data/generated}"
 
 if [[ -n "${DATABASE_URL:-}" ]]; then
-  run_psql() { PGOPTIONS="-c client_min_messages=warning" psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q "$@"; }
+  # SET in-session, not PGOPTIONS: poolers (Supabase Supavisor, PgBouncer) drop startup options
+  run_psql() { { echo "SET client_min_messages = warning;"; cat; } | psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q "$@"; }
   FILE_DIR="$DATA_DIR"
 else
   run_psql() { docker compose exec -T -e PGOPTIONS="-c client_min_messages=warning" db psql -U postgres -d lenskart -v ON_ERROR_STOP=1 -q "$@"; }
-  FILE_DIR="/data/${DATA_DIR#data/}"     # ./data is mounted at /data in the container
+  # copy the folder in, so any data path works (not only the repo's data/)
+  docker compose exec -T db rm -rf /tmp/seed && docker compose exec -T db mkdir -p /tmp/seed
+  docker compose cp "$DATA_DIR/." db:/tmp/seed/ >/dev/null
+  FILE_DIR="/tmp/seed"
 fi
 
 for f in catalog customers purchases warehouses stock delivery offers lenses; do
