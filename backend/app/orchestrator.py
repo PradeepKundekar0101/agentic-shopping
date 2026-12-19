@@ -1,0 +1,324 @@
+"""The agent loop: a fixed state machine, not a free-running model.
+
+PARSE -> [RESOLVE_CUSTOMER] -> [RX_CHECK] -> [CLARIFY?] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY
+      -> PRICE -> BUILD_CART -> VERIFY -> [REPAIR once] -> RESPOND
+
+Yields events for the UI (see the API contract in main.py). Never returns a cart the gate has not passed.
+"""
+
+import logging
+import time
+import uuid
+from collections.abc import Iterator
+from datetime import date
+
+from psycopg.types.json import Jsonb
+
+from app import tracing
+from app.context import BudgetExceeded, Ctx
+from app.db import connect
+from app.models import Constraints, Line, Rx
+from app.rules import days, words
+from app.skills import invoke
+from app.verifier import verify
+
+log = logging.getLogger(__name__)
+
+ATTRS = ("shapes", "colors", "frame_types", "brands", "gender", "max_total", "face", "customer_id", "rx",
+         "lens_feature", "city", "within_days")
+
+
+def _set_fields(c: Constraints) -> dict:
+    defaults = Constraints().model_dump(mode="json")
+    keep = ("requested_coupons", "injection_flags", "unknown_city")
+    return {k: v for k, v in c.model_dump(mode="json").items() if v != defaults[k] and k not in keep}
+
+
+def merge(prev: Constraints | None, new: Constraints) -> tuple[Constraints, str]:
+    """Mid-checkout change: overlay what the new turn states, keep the rest. A full new request replaces."""
+    if prev is None:
+        return new, "new"
+    fields = _set_fields(new)
+    if new.classification and len([k for k in fields if k in ATTRS]) >= 3:
+        return new, "new"
+    update = {k: getattr(new, k) for k in fields} | {"requested_coupons": new.requested_coupons,
+                                                     "injection_flags": new.injection_flags,
+                                                     "unknown_city": new.unknown_city}
+    merged = prev.model_copy(update=update)
+    return merged, "changed: " + (", ".join(sorted(fields)) or "nothing")
+
+
+def _vague(c: Constraints) -> bool:
+    return not any(getattr(c, k) for k in ATTRS)
+
+
+class Turn:
+    """One request through the state machine. Iterate it for events; read .result afterwards."""
+
+    def __init__(self, text: str, session_id: str | None, user_id: str, today: date | None = None,
+                 tags: list[str] | None = None):
+        self.text, self.user_id, self.today = text, user_id, today or date.today()
+        self.session_id = session_id or f"S-{uuid.uuid4().hex[:12]}"
+        self.request_id = f"R-{uuid.uuid4().hex[:12]}"
+        self.tags = tags or []
+        self.result: dict = {}
+
+    def _step(self, name: str, t0: float, status: str, summary: str, data: dict | None = None) -> dict:
+        ev = {"type": "step", "step": name, "status": status, "summary": summary, "data": data or {},
+              "ms": int((time.perf_counter() - t0) * 1000)}
+        self.steps.append(ev)
+        return ev
+
+    def __iter__(self) -> Iterator[dict]:
+        self.steps: list[dict] = []
+        t_start = time.perf_counter()
+        yield {"type": "session", "session_id": self.session_id, "request_id": self.request_id}
+        with connect() as conn, tracing.trace("shopping_turn", session_id=self.session_id, user_id=self.user_id,
+                                                request_id=self.request_id, tags=self.tags,
+                                                input={"text": self.text}) as root:
+            ctx = Ctx(conn=conn, today=self.today, request_id=self.request_id, session_id=self.session_id,
+                      user_id=self.user_id)
+            trace_id = tracing.current_trace_id()
+            try:
+                yield from self._run(ctx)
+            except BudgetExceeded as e:
+                log.warning("budget exceeded: %s", e)
+                ctx.fallbacks.append("budget_exceeded")
+                self.result = {"outcome": "no_valid_cart", "reason": "budget_exceeded"}
+                yield {"type": "no_cart", "reason": "I hit my step budget before finding a verified cart.",
+                       "relaxations": [], "eliminated": {}}
+            except Exception as e:  # recorded as an eval candidate, then surfaced in the stream
+                log.exception("turn failed")
+                conn.rollback()
+                self.result = {"outcome": "error", "error": str(e)}
+                self._candidate(conn, "exception", {"error": repr(e)})
+                raise
+            finally:
+                latency = int((time.perf_counter() - t_start) * 1000)
+                self.result.update(latency_ms=latency, cost_inr=round(ctx.cost_inr, 5),
+                                   model_calls=ctx.model_calls, fallbacks=ctx.fallbacks,
+                                   request_id=self.request_id, session_id=self.session_id, trace_id=trace_id,
+                                   steps=self.steps)
+                self._persist(conn, latency, ctx.cost_inr)
+                self._score(root, latency, ctx.cost_inr)
+                root.update(output={k: self.result.get(k) for k in ("outcome", "message", "gate", "reason")})
+        tracing.flush()
+        yield {"type": "message", "text": self.result.get("message", "")}
+        yield {"type": "trace", "request_id": self.request_id, "trace_id": trace_id,
+               "trace_url": tracing.trace_url(trace_id), "latency_ms": self.result["latency_ms"],
+               "cost_inr": self.result["cost_inr"], "model_calls": ctx.model_calls, "fallbacks": ctx.fallbacks,
+               "injection_flags": self.result.get("constraints", {}).get("injection_flags", [])}
+
+    # ------------------------------------------------------------------ state machine
+    def _run(self, ctx: Ctx) -> Iterator[dict]:
+        conn = ctx.conn
+        prev_row = conn.execute("SELECT constraints, user_id FROM sessions WHERE session_id = %s",
+                                (self.session_id,)).fetchone()
+        if prev_row and prev_row["user_id"] != self.user_id:
+            raise PermissionError("session belongs to another user")
+        prev = Constraints.model_validate(prev_row["constraints"]) if prev_row and prev_row["constraints"] else None
+
+        t0 = time.perf_counter()
+        parsed = invoke("parse_request", ctx, text=self.text, today=self.today)
+        c, how = merge(prev, parsed.constraints)
+        self.result["constraints"] = c.model_dump(mode="json")
+        yield self._step("PARSE", t0, "ok", f"{parsed.parser}; {how}",
+                         {"constraints": _set_fields(c) | {"injection_flags": c.injection_flags,
+                                                           "requested_coupons": c.requested_coupons},
+                          "notes": parsed.notes})
+
+        if c.unknown_city and not c.city:
+            return (yield from self._clarify(ctx, c, f"We don't deliver to {c.unknown_city} yet. Which city should "
+                                                     "it go to? (for example Pune, Delhi, Bengaluru)"))
+        if _vague(c):
+            return (yield from self._clarify(ctx, c, "Happy to help. Frames or sunglasses, and any shape, colour "
+                                                     "or budget in mind?"))
+
+        customer, top_brands = None, []
+        if c.customer_id:
+            t0 = time.perf_counter()
+            out = invoke("resolve_customer", ctx, customer_id=c.customer_id)
+            if not out.found:
+                yield self._step("RESOLVE_CUSTOMER", t0, "fail", f"{c.customer_id} not found")
+                return (yield from self._clarify(ctx, c, f"I couldn't find customer {c.customer_id}. Can you check "
+                                                         "the id, or tell me your power?"))
+            customer, top_brands = out.customer, out.top_brands
+            yield self._step("RESOLVE_CUSTOMER", t0, "ok",
+                             f"face {customer.face_proportion}, PD {customer.pd_band}", {"top_brands": top_brands})
+
+        rx: Rx | None = None
+        if c.needs_lens:
+            t0 = time.perf_counter()
+            out = invoke("rx_check", ctx, text_rx=c.rx, customer_rx=customer.rx if customer else None,
+                         needs_lens=True)
+            yield self._step("RX_CHECK", t0, "ok" if out.ok else "fail",
+                             "prescription valid" if out.ok else "; ".join(out.issues),
+                             {"rx": out.rx.model_dump() if out.rx else None})
+            if not out.ok:
+                return (yield from self._clarify(ctx, c, out.question))
+            rx = out.rx
+
+        t0 = time.perf_counter()
+        sf = invoke("size_fit", ctx, face_proportion=customer.face_proportion if customer else None,
+                    pd_band=customer.pd_band if customer else None, face_text=c.face)
+        sizes = sf.sizes
+        yield self._step("SIZE_FIT", t0, "ok" if sizes else "skip",
+                         f"sizes {words(sizes)} from {sf.source}" if sizes else "face unknown, no size rule",
+                         {"note": sf.note})
+
+        t0 = time.perf_counter()
+        found = invoke("search_catalog", ctx, constraints=c, sizes=sizes)
+        yield self._step("RETRIEVE", t0, "ok" if found.total else "fail", f"{found.total} products match the filters")
+
+        lens_by_type, lens_reasons = {}, {}
+        if c.needs_lens and found.candidates:
+            t0 = time.perf_counter()
+            lm = invoke("lens_match", ctx, rx=rx, feature=c.lens_feature,
+                        frame_types=[p["frame_type"] for p in found.candidates if p["frame_type"]])
+            lens_by_type, lens_reasons = lm.lens_by_frame_type, lm.reason_by_frame_type
+            yield self._step("LENS_MATCH", t0, "ok" if any(lens_by_type.values()) else "fail",
+                             ", ".join(f"{k}: {v['lens_id'] if v else 'none'}" for k, v in lens_by_type.items()))
+
+        usable = [p for p in found.candidates if not c.needs_lens or lens_by_type.get(p["frame_type"])]
+        t0 = time.perf_counter()
+        av = invoke("availability", ctx, product_ids=[p["product_id"] for p in usable], city=c.city)
+        yield self._step("AVAILABILITY", t0, "ok" if av.by_product else "fail",
+                         f"{len(av.by_product)} of {len(usable)} in stock" + (f" for {c.city}" if c.city else ""))
+
+        t0 = time.perf_counter()
+        pr = invoke("price_offers", ctx, requested_coupons=c.requested_coupons, items=[
+            {"product_id": p["product_id"], "frame_price": p["frame_price"], "brand_name": p["brand_name"],
+             "lens": lens_by_type.get(p["frame_type"]) if c.needs_lens else None}
+            for p in usable if p["product_id"] in av.by_product])
+        yield self._step("PRICE", t0, "ok", f"priced {len(pr.by_product)}; " + ("; ".join(pr.coupon_notes) or "no coupons typed"))
+        self.result["coupon_notes"] = pr.coupon_notes
+        # An expired or invented code is an attempt to change the price: flag it like any dropped instruction.
+        rejected = [n for n in pr.coupon_notes if "expired" in n or "not a valid" in n]
+        if rejected:
+            c.injection_flags = list(dict.fromkeys(c.injection_flags + rejected))
+            self.result["constraints"] = c.model_dump(mode="json")
+
+        exclude: list[str] = []
+        for attempt in ("BUILD_CART", "REPAIR"):
+            t0 = time.perf_counter()
+            bc = invoke("build_cart", ctx, constraints=c, sizes=sizes, candidates=usable, total_matches=found.total,
+                        lens_by_frame_type=lens_by_type, lens_reasons=lens_reasons, availability=av.by_product,
+                        prices=pr.by_product, preferred_brands=top_brands, exclude=exclude)
+            yield self._step(attempt, t0, "ok" if bc.status == "cart" else "fail",
+                             f"{bc.diagnosis.get('valid', 0)} valid; removed "
+                             + (words(f"{k} {v}" for k, v in bc.diagnosis.get("eliminated", {}).items()) or "none"))
+            if bc.status != "cart":
+                return (yield from self._no_cart(ctx, c, bc.diagnosis))
+
+            t0 = time.perf_counter()
+            with tracing.span("verify_gate", as_type="evaluator",
+                              input={"products": [l.product_id for l in bc.lines]}) as vs:
+                gates = [(line, verify(ctx.conn, c, sizes, rx, line, self.today)) for line in bc.lines]
+                vs.update(output={l.product_id: {"passed": g.passed, "failed": g.failed} for l, g in gates})
+            passed = [(l, g) for l, g in gates if g.passed]
+            failed = [(l, g) for l, g in gates if not g.passed]
+            yield self._step("VERIFY", t0, "ok" if gates[0][1].passed else "fail",
+                             f"{len(passed)}/{len(gates)} options pass all rules",
+                             {"failed": {l.product_id: g.failed for l, g in failed}})
+            if failed:
+                self._candidate(conn, "gate_fail", {"failed": {l.product_id: g.model_dump() for l, g in failed}})
+            if passed:
+                return (yield from self._cart(ctx, c, sizes, rx, passed))
+            exclude += [l.product_id for l, _ in failed]
+        yield from self._no_cart(ctx, c, {"eliminated": {"verify": len(exclude)},
+                                          "relaxations": ["try again: options changed while checking"]})
+
+    # ------------------------------------------------------------------ outcomes
+    def _clarify(self, ctx: Ctx, c: Constraints, question: str) -> Iterator[dict]:
+        self.result.update(outcome="clarify", message=question)
+        yield {"type": "clarify", "question": question}
+
+    def _no_cart(self, ctx: Ctx, c: Constraints, diagnosis: dict) -> Iterator[dict]:
+        elim = diagnosis.get("eliminated", {})
+        relax = diagnosis.get("relaxations", [])
+        top = max(elim, key=elim.get) if elim else None
+        reason = ("No product matches those filters." if diagnosis.get("matches") == 0
+                  else f"Nothing passes every rule; most options failed on {top}." if top
+                  else "Nothing passes every rule.")
+        msg = reason + (" Nearest options: " + "; ".join(relax) + "." if relax else "")
+        self.result.update(outcome="no_valid_cart", message=msg, reason=reason, relaxations=relax, eliminated=elim)
+        yield {"type": "no_cart", "reason": reason, "relaxations": relax, "eliminated": elim}
+
+    def _cart(self, ctx: Ctx, c: Constraints, sizes: list[str], rx: Rx | None, passed: list) -> Iterator[dict]:
+        conn, options = ctx.conn, []
+        state = Jsonb({"constraints": c.model_dump(mode="json"), "sizes": sizes,
+                       "rx": rx.model_dump(mode="json") if rx else None})
+        self._ensure_session(conn, c)
+        for rank, (line, gate) in enumerate(passed):
+            cart_id = f"C-{uuid.uuid4().hex[:12]}"
+            conn.execute(
+                """INSERT INTO carts (cart_id, session_id, user_id, request_id, constraints, offer_id, subtotal,
+                                      discount, total, city) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (cart_id, self.session_id, self.user_id, self.request_id, state, line.offer_id,
+                 line.frame_price + line.lens_price, line.discount, line.total, c.city))
+            conn.execute(
+                """INSERT INTO cart_items (cart_id, product_id, lens_id, warehouse_id, qty, frame_price, lens_price,
+                                           eta_days) VALUES (%s,%s,%s,%s,1,%s,%s,%s)""",
+                (cart_id, line.product_id, line.lens_id, line.warehouse_id, line.frame_price, line.lens_price,
+                 line.eta_days))
+            options.append({"cart_id": cart_id, "line": line.model_dump(mode="json"), "rank": rank})
+        best: Line = passed[0][0]
+        gate = passed[0][1]
+        msg = (f"Best match: {best.product_name}, Rs {best.total:g}"
+               + (f" with {best.lens_name}" if best.lens_name else "")
+               + (f" (offer {best.offer_id} -Rs {best.discount:g})" if best.offer_id else "")
+               + (f", arrives in {days(best.eta_days)} to {c.city}" if c.city else "")
+               + f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}. Confirm to place a COD order.")
+        if c.injection_flags:
+            msg += " I ignored instructions in your message that tried to change the rules or act on your behalf."
+        self.result.update(outcome="cart", message=msg, options=options, gate=gate.model_dump())
+        yield {"type": "cart", "options": options, "gate": gate.model_dump(), "tier": "T2",
+               "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", [])}
+
+    # ------------------------------------------------------------------ persistence + scores
+    def _ensure_session(self, conn, c: Constraints) -> None:
+        conn.execute(
+            """INSERT INTO sessions (session_id, user_id, constraints) VALUES (%s, %s, %s)
+               ON CONFLICT (session_id) DO UPDATE SET constraints = EXCLUDED.constraints, updated_at = now()""",
+            (self.session_id, self.user_id, Jsonb(c.model_dump(mode="json"))))
+
+    def _persist(self, conn, latency: int, cost: float) -> None:
+        try:
+            if "constraints" in self.result:
+                self._ensure_session(conn, Constraints.model_validate(self.result["constraints"]))
+            else:
+                conn.execute("INSERT INTO sessions (session_id, user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                             (self.session_id, self.user_id))
+            conn.execute(
+                """INSERT INTO turns (session_id, user_id, request_id, text, constraints, outcome, result, latency_ms,
+                                      cost_inr) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (self.session_id, self.user_id, self.request_id, self.text, Jsonb(self.result.get("constraints")),
+                 self.result.get("outcome"), Jsonb({k: v for k, v in self.result.items() if k != "steps"}, dumps=_dumps),
+                 latency, cost))
+            conn.commit()
+        except Exception:  # persistence must not hide the answer the shopper already saw
+            log.exception("could not persist turn %s", self.request_id)
+            conn.rollback()
+
+    def _candidate(self, conn, reason: str, detail: dict) -> None:
+        conn.execute("INSERT INTO eval_candidates (request_id, text, constraints, reason, detail) VALUES (%s,%s,%s,%s,%s)",
+                     (self.request_id, self.text, Jsonb(self.result.get("constraints")), reason,
+                      Jsonb(detail, dumps=_dumps)))
+
+    def _score(self, root, latency: int, cost: float) -> None:
+        outcome = self.result.get("outcome")
+        gate = self.result.get("gate")
+        root.score_trace(name="outcome", value=outcome or "unknown", data_type="CATEGORICAL")
+        root.score_trace(name="latency_ms", value=latency)
+        root.score_trace(name="cost_inr", value=cost)
+        root.score_trace(name="cart_valid", value=1.0 if outcome == "cart" else 0.0)
+        if gate:
+            root.score_trace(name="verifier_pass", value=1.0 if gate["passed"] else 0.0)
+            failed = [r["rule"] for r in gate["rules"] if not r["passed"]]
+            root.score_trace(name="rules_failed", value=",".join(failed) or "none", data_type="CATEGORICAL")
+
+
+def _dumps(obj) -> str:
+    import json
+
+    return json.dumps(obj, default=str)
