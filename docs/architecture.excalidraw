@@ -1,0 +1,1563 @@
+{
+ "type": "excalidraw",
+ "version": 2,
+ "source": "https://excalidraw.com",
+ "elements": [
+  {
+   "id": "e0",
+   "type": "text",
+   "x": 40,
+   "y": 10,
+   "width": 830,
+   "height": 42,
+   "text": "How the Lenskart shopping agent works",
+   "fontSize": 34
+  },
+  {
+   "id": "e1",
+   "type": "text",
+   "x": 40,
+   "y": 58,
+   "width": 891,
+   "height": 22,
+   "strokeColor": "#495057",
+   "text": "One message in  ->  one checked cart out  ->  a safe cash-on-delivery order",
+   "fontSize": 18
+  },
+  {
+   "id": "e2",
+   "type": "rectangle",
+   "x": 40,
+   "y": 110,
+   "width": 220,
+   "height": 80,
+   "backgroundColor": "#ffffff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e3",
+   "type": "text",
+   "x": 50,
+   "y": 118,
+   "width": 83,
+   "height": 22,
+   "text": "Shopper",
+   "fontSize": 18
+  },
+  {
+   "id": "e4",
+   "type": "text",
+   "x": 50,
+   "y": 144,
+   "width": 208,
+   "height": 38,
+   "strokeColor": "#343a40",
+   "text": "\"black frames under\n2000, Pune by Friday\"",
+   "fontSize": 15
+  },
+  {
+   "id": "e5",
+   "type": "rectangle",
+   "x": 330,
+   "y": 110,
+   "width": 220,
+   "height": 80,
+   "backgroundColor": "#ffffff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e6",
+   "type": "text",
+   "x": 340,
+   "y": 118,
+   "width": 214,
+   "height": 22,
+   "text": "Chat + Shop screen",
+   "fontSize": 18
+  },
+  {
+   "id": "e7",
+   "type": "text",
+   "x": 340,
+   "y": 144,
+   "width": 198,
+   "height": 38,
+   "strokeColor": "#343a40",
+   "text": "Next.js. Shows each\nstep live as it runs",
+   "fontSize": 15
+  },
+  {
+   "id": "e8",
+   "type": "rectangle",
+   "x": 620,
+   "y": 110,
+   "width": 220,
+   "height": 80,
+   "backgroundColor": "#ffffff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e9",
+   "type": "text",
+   "x": 630,
+   "y": 118,
+   "width": 154,
+   "height": 22,
+   "text": "API (FastAPI)",
+   "fontSize": 18
+  },
+  {
+   "id": "e10",
+   "type": "text",
+   "x": 630,
+   "y": 144,
+   "width": 208,
+   "height": 38,
+   "strokeColor": "#343a40",
+   "text": "Checks login, streams\nthe agent's steps",
+   "fontSize": 15
+  },
+  {
+   "id": "e11",
+   "type": "rectangle",
+   "x": 910,
+   "y": 110,
+   "width": 330,
+   "height": 80,
+   "backgroundColor": "#d3f9d8",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e12",
+   "type": "text",
+   "x": 920,
+   "y": 118,
+   "width": 297,
+   "height": 22,
+   "text": "AGENT  (the orchestrator)",
+   "fontSize": 18
+  },
+  {
+   "id": "e13",
+   "type": "text",
+   "x": 920,
+   "y": 144,
+   "width": 376,
+   "height": 38,
+   "strokeColor": "#343a40",
+   "text": "a fixed recipe of steps, run in order.\nNot an AI looping freely.",
+   "fontSize": 15
+  },
+  {
+   "id": "e14",
+   "type": "arrow",
+   "x": 260,
+   "y": 150,
+   "width": 70,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     70,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e15",
+   "type": "arrow",
+   "x": 550,
+   "y": 150,
+   "width": 70,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     70,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e16",
+   "type": "arrow",
+   "x": 840,
+   "y": 150,
+   "width": 70,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     70,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e17",
+   "type": "text",
+   "x": 1260,
+   "y": 115,
+   "width": 231,
+   "height": 88,
+   "strokeColor": "#495057",
+   "text": "Why a fixed recipe?\nEvery step is checkable,\ncheap and repeatable.\nThe AI is used only where\ntext must be understood.",
+   "fontSize": 14
+  },
+  {
+   "id": "e18",
+   "type": "text",
+   "x": 40,
+   "y": 216,
+   "width": 554,
+   "height": 25,
+   "text": "Agent flow for one message (left to right)",
+   "fontSize": 20
+  },
+  {
+   "id": "e19",
+   "type": "rectangle",
+   "x": 40,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e20",
+   "type": "text",
+   "x": 50,
+   "y": 258,
+   "width": 119,
+   "height": 19,
+   "text": "1 Understand",
+   "fontSize": 15
+  },
+  {
+   "id": "e21",
+   "type": "text",
+   "x": 50,
+   "y": 281,
+   "width": 103,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "AI turns text\ninto filters",
+   "fontSize": 12
+  },
+  {
+   "id": "e22",
+   "type": "rectangle",
+   "x": 190,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e23",
+   "type": "text",
+   "x": 200,
+   "y": 258,
+   "width": 99,
+   "height": 19,
+   "text": "2 Remember",
+   "fontSize": 15
+  },
+  {
+   "id": "e24",
+   "type": "text",
+   "x": 200,
+   "y": 281,
+   "width": 119,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "your past likes\nand dislikes",
+   "fontSize": 12
+  },
+  {
+   "id": "e25",
+   "type": "arrow",
+   "x": 168,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e26",
+   "type": "rectangle",
+   "x": 340,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e27",
+   "type": "text",
+   "x": 350,
+   "y": 258,
+   "width": 99,
+   "height": 19,
+   "text": "3 Size fit",
+   "fontSize": 15
+  },
+  {
+   "id": "e28",
+   "type": "text",
+   "x": 350,
+   "y": 281,
+   "width": 103,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "face -> frame\nsize",
+   "fontSize": 12
+  },
+  {
+   "id": "e29",
+   "type": "arrow",
+   "x": 318,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e30",
+   "type": "rectangle",
+   "x": 490,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e31",
+   "type": "text",
+   "x": 500,
+   "y": 258,
+   "width": 79,
+   "height": 19,
+   "text": "4 Search",
+   "fontSize": 15
+  },
+  {
+   "id": "e32",
+   "type": "text",
+   "x": 500,
+   "y": 281,
+   "width": 103,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "find matching\nframes",
+   "fontSize": 12
+  },
+  {
+   "id": "e33",
+   "type": "arrow",
+   "x": 468,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e34",
+   "type": "rectangle",
+   "x": 640,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e35",
+   "type": "text",
+   "x": 650,
+   "y": 258,
+   "width": 59,
+   "height": 19,
+   "text": "5 Lens",
+   "fontSize": 15
+  },
+  {
+   "id": "e36",
+   "type": "text",
+   "x": 650,
+   "y": 281,
+   "width": 111,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "lens that fits\nyour power",
+   "fontSize": 12
+  },
+  {
+   "id": "e37",
+   "type": "arrow",
+   "x": 618,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e38",
+   "type": "rectangle",
+   "x": 790,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e39",
+   "type": "text",
+   "x": 800,
+   "y": 258,
+   "width": 109,
+   "height": 19,
+   "text": "6 Stock+ETA",
+   "fontSize": 15
+  },
+  {
+   "id": "e40",
+   "type": "text",
+   "x": 800,
+   "y": 281,
+   "width": 135,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "in stock? reaches\nyou in time?",
+   "fontSize": 12
+  },
+  {
+   "id": "e41",
+   "type": "arrow",
+   "x": 768,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e42",
+   "type": "rectangle",
+   "x": 940,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e43",
+   "type": "text",
+   "x": 950,
+   "y": 258,
+   "width": 69,
+   "height": 19,
+   "text": "7 Price",
+   "fontSize": 15
+  },
+  {
+   "id": "e44",
+   "type": "text",
+   "x": 950,
+   "y": 281,
+   "width": 135,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "best valid offer,\nwithin budget?",
+   "fontSize": 12
+  },
+  {
+   "id": "e45",
+   "type": "arrow",
+   "x": 918,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e46",
+   "type": "rectangle",
+   "x": 1090,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e47",
+   "type": "text",
+   "x": 1100,
+   "y": 258,
+   "width": 119,
+   "height": 19,
+   "text": "8 Build cart",
+   "fontSize": 15
+  },
+  {
+   "id": "e48",
+   "type": "text",
+   "x": 1100,
+   "y": 281,
+   "width": 87,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "best pick +\n2 options",
+   "fontSize": 12
+  },
+  {
+   "id": "e49",
+   "type": "arrow",
+   "x": 1068,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e50",
+   "type": "rectangle",
+   "x": 1240,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e51",
+   "type": "text",
+   "x": 1250,
+   "y": 258,
+   "width": 79,
+   "height": 19,
+   "text": "9 Verify",
+   "fontSize": 15
+  },
+  {
+   "id": "e52",
+   "type": "text",
+   "x": 1250,
+   "y": 281,
+   "width": 111,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "code re-checks\nall rules",
+   "fontSize": 12
+  },
+  {
+   "id": "e53",
+   "type": "arrow",
+   "x": 1218,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e54",
+   "type": "rectangle",
+   "x": 1390,
+   "y": 250,
+   "width": 128,
+   "height": 86,
+   "backgroundColor": "#f8f9fa",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e55",
+   "type": "text",
+   "x": 1400,
+   "y": 258,
+   "width": 89,
+   "height": 19,
+   "text": "10 Answer",
+   "fontSize": 15
+  },
+  {
+   "id": "e56",
+   "type": "text",
+   "x": 1400,
+   "y": 281,
+   "width": 135,
+   "height": 30,
+   "strokeColor": "#343a40",
+   "text": "cart, question or\nwhat to change",
+   "fontSize": 12
+  },
+  {
+   "id": "e57",
+   "type": "arrow",
+   "x": 1368,
+   "y": 293,
+   "width": 22,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     22,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e58",
+   "type": "text",
+   "x": 560,
+   "y": 220,
+   "width": 758,
+   "height": 18,
+   "strokeColor": "#c92a2a",
+   "text": "(if Verify fails: retry once without the bad option; a failed cart is never shown)",
+   "fontSize": 14
+  },
+  {
+   "id": "e59",
+   "type": "text",
+   "x": 560,
+   "y": 438,
+   "width": 251,
+   "height": 25,
+   "text": "What each step uses",
+   "fontSize": 20
+  },
+  {
+   "id": "e60",
+   "type": "rectangle",
+   "x": 40,
+   "y": 470,
+   "width": 250,
+   "height": 150,
+   "backgroundColor": "#fff3bf",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e61",
+   "type": "text",
+   "x": 50,
+   "y": 478,
+   "width": 222,
+   "height": 20,
+   "text": "Claude = the AI brain",
+   "fontSize": 16
+  },
+  {
+   "id": "e62",
+   "type": "text",
+   "x": 50,
+   "y": 502,
+   "width": 249,
+   "height": 65,
+   "strokeColor": "#343a40",
+   "text": "Reads messy text (Hinglish,\ntypos) into clean filters.\nWrites short explanations.\nNever decides price or stock.",
+   "fontSize": 13
+  },
+  {
+   "id": "e63",
+   "type": "rectangle",
+   "x": 320,
+   "y": 470,
+   "width": 250,
+   "height": 150,
+   "backgroundColor": "#e5dbff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e64",
+   "type": "text",
+   "x": 330,
+   "y": 478,
+   "width": 148,
+   "height": 20,
+   "text": "Neo4j = MEMORY",
+   "fontSize": 16
+  },
+  {
+   "id": "e65",
+   "type": "text",
+   "x": 330,
+   "y": 502,
+   "width": 266,
+   "height": 65,
+   "strokeColor": "#343a40",
+   "text": "A graph of you: sessions,\nwhat you saw, rejected, bought.\nRemembers \"no round frames\"\nfor your next chat.",
+   "fontSize": 13
+  },
+  {
+   "id": "e66",
+   "type": "rectangle",
+   "x": 600,
+   "y": 470,
+   "width": 270,
+   "height": 150,
+   "backgroundColor": "#ffe8cc",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e67",
+   "type": "text",
+   "x": 610,
+   "y": 478,
+   "width": 201,
+   "height": 20,
+   "text": "Qdrant = RAG search",
+   "fontSize": 16
+  },
+  {
+   "id": "e68",
+   "type": "text",
+   "x": 610,
+   "y": 502,
+   "width": 266,
+   "height": 65,
+   "strokeColor": "#343a40",
+   "text": "Finds frames by meaning\n(\"nerdy\", \"pastel\") and by\nexact words (SKU, brand).\nOnly RANKS what the DB allowed.",
+   "fontSize": 13
+  },
+  {
+   "id": "e69",
+   "type": "rectangle",
+   "x": 900,
+   "y": 470,
+   "width": 330,
+   "height": 150,
+   "backgroundColor": "#d0ebff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e70",
+   "type": "text",
+   "x": 910,
+   "y": 478,
+   "width": 327,
+   "height": 20,
+   "text": "Postgres = DB (source of truth)",
+   "fontSize": 16
+  },
+  {
+   "id": "e71",
+   "type": "text",
+   "x": 910,
+   "y": 502,
+   "width": 300,
+   "height": 65,
+   "strokeColor": "#343a40",
+   "text": "products, price, stock, delivery\ntimes, offers, lenses, carts,\norders, audit log.\nEvery number shown comes from here.",
+   "fontSize": 13
+  },
+  {
+   "id": "e72",
+   "type": "rectangle",
+   "x": 1260,
+   "y": 470,
+   "width": 250,
+   "height": 150,
+   "backgroundColor": "#e9ecef",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e73",
+   "type": "text",
+   "x": 1270,
+   "y": 478,
+   "width": 275,
+   "height": 20,
+   "text": "Langfuse = flight recorder",
+   "fontSize": 16
+  },
+  {
+   "id": "e74",
+   "type": "text",
+   "x": 1270,
+   "y": 502,
+   "width": 232,
+   "height": 49,
+   "strokeColor": "#343a40",
+   "text": "Records every step: time,\ncost, input, output.\nEvals and debugging use it.",
+   "fontSize": 13
+  },
+  {
+   "id": "e75",
+   "type": "arrow",
+   "x": 104,
+   "y": 336,
+   "width": 0,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e76",
+   "type": "text",
+   "x": 110,
+   "y": 393,
+   "width": 17,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "AI",
+   "fontSize": 13
+  },
+  {
+   "id": "e77",
+   "type": "arrow",
+   "x": 254,
+   "y": 336,
+   "width": 191,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     191.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e78",
+   "type": "text",
+   "x": 356,
+   "y": 393,
+   "width": 94,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "read memory",
+   "fontSize": 13
+  },
+  {
+   "id": "e79",
+   "type": "arrow",
+   "x": 554,
+   "y": 336,
+   "width": 181,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     181.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e80",
+   "type": "text",
+   "x": 650,
+   "y": 393,
+   "width": 129,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "rank by meaning",
+   "fontSize": 13
+  },
+  {
+   "id": "e81",
+   "type": "arrow",
+   "x": 574,
+   "y": 336,
+   "width": 386,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     386.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e82",
+   "type": "text",
+   "x": 773,
+   "y": 393,
+   "width": 51,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "filter",
+   "fontSize": 13
+  },
+  {
+   "id": "e83",
+   "type": "arrow",
+   "x": 854,
+   "y": 336,
+   "width": 146,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     146.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e84",
+   "type": "arrow",
+   "x": 1004,
+   "y": 336,
+   "width": 66,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     66.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e85",
+   "type": "arrow",
+   "x": 1304,
+   "y": 336,
+   "width": 124,
+   "height": 134,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     -124.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e86",
+   "type": "text",
+   "x": 1248,
+   "y": 393,
+   "width": 60,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "re-read",
+   "fontSize": 13
+  },
+  {
+   "id": "e87",
+   "type": "arrow",
+   "x": 1454,
+   "y": 336,
+   "width": 0,
+   "height": 134,
+   "strokeColor": "#868e96",
+   "strokeStyle": "dashed",
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0.0,
+     134
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e88",
+   "type": "text",
+   "x": 1460,
+   "y": 393,
+   "width": 146,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "every step logged",
+   "fontSize": 13
+  },
+  {
+   "id": "e89",
+   "type": "text",
+   "x": 40,
+   "y": 635,
+   "width": 1099,
+   "height": 38,
+   "strokeColor": "#d9480f",
+   "text": "RAG here = Retrieve real products first (DB filters + Qdrant ranking), then Generate the answer only from them.\nThe AI never invents a product, price or delivery date: code fills those in from Postgres.",
+   "fontSize": 15
+  },
+  {
+   "id": "e90",
+   "type": "text",
+   "x": 40,
+   "y": 704,
+   "width": 990,
+   "height": 25,
+   "text": "When you tap \"Place COD order\"  (two independent guards, both must say yes)",
+   "fontSize": 20
+  },
+  {
+   "id": "e91",
+   "type": "rectangle",
+   "x": 40,
+   "y": 740,
+   "width": 220,
+   "height": 90,
+   "backgroundColor": "#ffffff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e92",
+   "type": "text",
+   "x": 50,
+   "y": 748,
+   "width": 107,
+   "height": 45,
+   "text": "Tap Place\nCOD order",
+   "fontSize": 18
+  },
+  {
+   "id": "e93",
+   "type": "rectangle",
+   "x": 330,
+   "y": 740,
+   "width": 260,
+   "height": 90,
+   "backgroundColor": "#d0ebff",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e94",
+   "type": "text",
+   "x": 340,
+   "y": 748,
+   "width": 211,
+   "height": 20,
+   "text": "Policy engine (code)",
+   "fontSize": 16
+  },
+  {
+   "id": "e95",
+   "type": "text",
+   "x": 340,
+   "y": 772,
+   "width": 232,
+   "height": 32,
+   "strokeColor": "#343a40",
+   "text": "re-checks all rules on live\ndata, limits, who owns it",
+   "fontSize": 13
+  },
+  {
+   "id": "e96",
+   "type": "rectangle",
+   "x": 660,
+   "y": 740,
+   "width": 260,
+   "height": 90,
+   "backgroundColor": "#fff3bf",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e97",
+   "type": "text",
+   "x": 670,
+   "y": 748,
+   "width": 201,
+   "height": 20,
+   "text": "Guard model (AI #2)",
+   "fontSize": 16
+  },
+  {
+   "id": "e98",
+   "type": "text",
+   "x": 670,
+   "y": 772,
+   "width": 266,
+   "height": 32,
+   "strokeColor": "#343a40",
+   "text": "sees only your words + the\norder. allow / block / escalate",
+   "fontSize": 13
+  },
+  {
+   "id": "e99",
+   "type": "rectangle",
+   "x": 990,
+   "y": 740,
+   "width": 300,
+   "height": 90,
+   "backgroundColor": "#d3f9d8",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e100",
+   "type": "text",
+   "x": 1000,
+   "y": 748,
+   "width": 222,
+   "height": 20,
+   "text": "Reserve + place order",
+   "fontSize": 16
+  },
+  {
+   "id": "e101",
+   "type": "text",
+   "x": 1000,
+   "y": 772,
+   "width": 249,
+   "height": 32,
+   "strokeColor": "#343a40",
+   "text": "one DB transaction: last unit\ngoes to exactly one buyer",
+   "fontSize": 13
+  },
+  {
+   "id": "e102",
+   "type": "arrow",
+   "x": 260,
+   "y": 785,
+   "width": 70,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     70,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e103",
+   "type": "arrow",
+   "x": 590,
+   "y": 785,
+   "width": 70,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     70,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e104",
+   "type": "arrow",
+   "x": 920,
+   "y": 785,
+   "width": 70,
+   "height": 0,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     70,
+     0
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e105",
+   "type": "text",
+   "x": 961,
+   "y": 775,
+   "width": 43,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "allow",
+   "fontSize": 13
+  },
+  {
+   "id": "e106",
+   "type": "rectangle",
+   "x": 660,
+   "y": 890,
+   "width": 260,
+   "height": 70,
+   "backgroundColor": "#ffe3e3",
+   "roundness": {
+    "type": 3
+   },
+   "fillStyle": "solid"
+  },
+  {
+   "id": "e107",
+   "type": "text",
+   "x": 670,
+   "y": 898,
+   "width": 190,
+   "height": 20,
+   "text": "Human review queue",
+   "fontSize": 16
+  },
+  {
+   "id": "e108",
+   "type": "text",
+   "x": 670,
+   "y": 922,
+   "width": 232,
+   "height": 16,
+   "strokeColor": "#343a40",
+   "text": "unsure or off-policy orders",
+   "fontSize": 13
+  },
+  {
+   "id": "e109",
+   "type": "arrow",
+   "x": 790,
+   "y": 830,
+   "width": 0,
+   "height": 60,
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     60
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e110",
+   "type": "text",
+   "x": 796,
+   "y": 850,
+   "width": 69,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "escalate",
+   "fontSize": 13
+  },
+  {
+   "id": "e111",
+   "type": "arrow",
+   "x": 460,
+   "y": 830,
+   "width": 240,
+   "height": 60,
+   "strokeColor": "#c92a2a",
+   "roundness": {
+    "type": 2
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     240,
+     60
+    ]
+   ],
+   "endArrowhead": "arrow"
+  },
+  {
+   "id": "e112",
+   "type": "text",
+   "x": 586,
+   "y": 850,
+   "width": 86,
+   "height": 16,
+   "strokeColor": "#495057",
+   "text": "off-policy",
+   "fontSize": 13
+  },
+  {
+   "id": "e113",
+   "type": "text",
+   "x": 1010,
+   "y": 870,
+   "width": 370,
+   "height": 70,
+   "strokeColor": "#5f3dc4",
+   "text": "After each chat: new likes / dislikes\nare written back to Neo4j MEMORY.\nBad answers (thumbs down, failed checks)\nbecome new eval tests.",
+   "fontSize": 14
+  }
+ ],
+ "appState": {
+  "viewBackgroundColor": "#ffffff"
+ },
+ "files": {}
+}
