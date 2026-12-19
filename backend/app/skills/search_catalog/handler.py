@@ -35,6 +35,8 @@ def where(c: Constraints, sizes: list[str]) -> tuple[str, list]:
 
 def run(inp: Input, ctx: Ctx) -> Output:
     w, args = where(inp.constraints, inp.sizes)
+    if inp.product_id:
+        w, args = w + " AND product_id = %s", [*args, inp.product_id]
     total = ctx.conn.execute(f"SELECT count(*) AS n FROM catalog WHERE {w}", args).fetchone()["n"]
     rows = ctx.conn.execute(f"SELECT {COLUMNS} FROM catalog WHERE {w} ORDER BY lenskart_price, product_id LIMIT %s",
                             [*args, inp.limit]).fetchall()

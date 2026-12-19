@@ -295,7 +295,12 @@ export type CatalogPage = {
   ranked_by: string | null;
   sizes: string[];
   constraints: Filters;
+  /** What the filter bar offers, from the catalog's own vocabulary. */
+  options: { shapes: string[]; colors: string[]; frame_types: string[] };
 };
+
+/** The filter bar's fields: the ones the assistant also fills from chat. */
+export type BarFilters = Pick<Filters, "classification" | "shapes" | "colors" | "frame_types" | "gender" | "max_total">;
 
 const json = (body: unknown): RequestInit => ({
   method: "POST",
@@ -308,12 +313,13 @@ export const api = {
   sessions: () => request<SessionSummary[]>("/v1/sessions"),
   product: (id: string) => request<Product>(`/v1/products/${encodeURIComponent(id)}`),
   session: (id: string) => request<{ turns: StoredTurn[] }>(`/v1/session/${encodeURIComponent(id)}`),
-  chat: (message: string, sessionId: string | null, signal: AbortSignal) =>
+  chat: (message: string, sessionId: string | null, signal: AbortSignal, productId?: string) =>
     streamEvents("/v1/chat", {
       body: JSON.stringify({
         message,
         session_id: sessionId ?? undefined,
         ask_face: true,
+        product_id: productId,
       }),
       headers: { "Content-Type": "application/json" },
       signal,
@@ -324,6 +330,11 @@ export const api = {
     request<CatalogPage>(
       `/v1/catalog?limit=24&offset=${offset}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`,
     ),
+  setFilters: (sessionId: string, filters: BarFilters) =>
+    request<Filters>(`/v1/session/${encodeURIComponent(sessionId)}/filters`, {
+      ...json(filters),
+      method: "PUT",
+    }),
   traces: (sessionId: string | null) =>
     request<{ traces: TraceSummary[] }>(
       `/v1/observability/traces${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`,

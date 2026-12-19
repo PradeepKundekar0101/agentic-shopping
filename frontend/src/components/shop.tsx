@@ -14,7 +14,15 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
-import { api, type CartOption, type ConfirmResult, type Line, type Outcome, type RuleResult } from "@/lib/api";
+import {
+  api,
+  type CartOption,
+  type CatalogProduct,
+  type ConfirmResult,
+  type Line,
+  type Outcome,
+  type RuleResult,
+} from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export const rupees = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
@@ -121,25 +129,49 @@ function Tags({ line, best, inline }: { line: Line; best?: boolean; inline?: boo
   );
 }
 
-function ProductDetails({ option, best, confirm }: { option: CartOption; best?: boolean; confirm: Confirm }) {
-  const { line } = option;
+type SheetProduct = Pick<
+  CatalogProduct,
+  | "product_id"
+  | "product_name"
+  | "brand_name"
+  | "image_url"
+  | "frame_shape"
+  | "frame_type"
+  | "frame_color"
+  | "frame_size"
+>;
+
+/** The details drawer: catalog facts for any frame. The caller adds its price, its own sections and a footer. */
+export function ProductSheet({
+  product: item,
+  tags,
+  price,
+  footer,
+  children,
+}: {
+  product: SheetProduct;
+  tags?: React.ReactNode;
+  price: React.ReactNode;
+  footer: React.ReactNode | ((close: () => void) => React.ReactNode);
+  children?: React.ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const product = useQuery({
-    queryKey: ["product", line.product_id],
-    queryFn: () => api.product(line.product_id),
+    queryKey: ["product", item.product_id],
+    queryFn: () => api.product(item.product_id),
     enabled: open,
     staleTime: Infinity, // catalog facts; price and stock come from the cart line
   });
   const p = product.data;
   const mm = (n: number | null | undefined) => (n == null ? null : `${Number(n)} mm`);
   const specs: [string, string | null | undefined][] = [
-    ["Brand", line.brand_name],
+    ["Brand", item.brand_name],
     ["Model", p?.model_name],
     ["Collection", p?.collection_group],
-    ["Shape", line.frame_shape],
-    ["Frame type", line.frame_type],
-    ["Colour", line.frame_color],
-    ["Size", line.frame_size],
+    ["Shape", item.frame_shape],
+    ["Frame type", item.frame_type],
+    ["Colour", item.frame_color],
+    ["Size", item.frame_size],
     ["Frame material", p?.frame_material],
     ["Temple material", p?.temple_material],
     ["Gender", p?.product_gender],
@@ -148,7 +180,6 @@ function ProductDetails({ option, best, confirm }: { option: CartOption; best?: 
     ["Bridge", mm(p?.catalog_bridge_mm)],
     ["Temple length", mm(p?.catalog_temple_length_mm)],
   ];
-  const reasons = whyPicked(line);
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -168,60 +199,25 @@ function ProductDetails({ option, best, confirm }: { option: CartOption; best?: 
       >
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex aspect-[2/1] items-center justify-center bg-lk-bg-muted">
-            {line.image_url && (
+            {item.image_url && (
               // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
-              <img src={line.image_url} alt={line.product_name} className="size-full object-contain" />
+              <img src={item.image_url} alt={item.product_name} className="size-full object-contain" />
             )}
           </div>
           <SheetHeader className="gap-1 px-5 pt-5 pb-0">
             <div className="flex items-center gap-2">
-              {line.brand_name && (
+              {item.brand_name && (
                 <span className="mr-auto text-xs font-medium tracking-wider text-lk-faint uppercase">
-                  {line.brand_name}
+                  {item.brand_name}
                 </span>
               )}
-              <Tags line={line} best={best} inline />
+              {tags}
             </div>
-            <SheetTitle className="text-xl leading-7 font-semibold text-lk-strong">{line.product_name}</SheetTitle>
-            <SheetDescription className="flex items-baseline gap-2 pt-1">
-              <span className="text-xl leading-7 font-semibold text-lk-strong tabular-nums">{rupees(line.total)}</span>
-              {line.discount > 0 && (
-                <span className="text-xs font-medium text-lk-subtle line-through tabular-nums">
-                  {rupees(line.frame_price + line.lens_price)}
-                </span>
-              )}
-            </SheetDescription>
+            <SheetTitle className="text-xl leading-7 font-semibold text-lk-strong">{item.product_name}</SheetTitle>
+            <SheetDescription className="flex items-baseline gap-2 pt-1">{price}</SheetDescription>
           </SheetHeader>
 
-          <Section title="Price">
-            <dl className="flex flex-col gap-1.5 text-sm">
-              <Row label="Frame" value={rupees(line.frame_price)} />
-              {line.lens_id && <Row label={line.lens_name ?? "Lenses"} value={rupees(line.lens_price)} />}
-              {line.offer_id && (
-                <Row label={`Offer ${line.offer_id}`} value={`−${rupees(line.discount)}`} className="text-lk-green" />
-              )}
-              <Row label="You pay (cash on delivery)" value={rupees(line.total)} strong />
-            </dl>
-          </Section>
-
-          <Section title="Delivery">
-            <p className="text-sm text-lk-ink">
-              {line.eta_days != null ? arrives(line.eta_days).replace(/^a/, "A") : "Delivery date shown when you order"}
-            </p>
-          </Section>
-
-          {reasons.length > 0 && (
-            <Section title="Why we picked it">
-              <ul className="flex flex-col gap-1.5 text-sm text-lk-ink">
-                {reasons.map((why) => (
-                  <li key={why} className="flex items-start gap-2">
-                    <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-lk-green" />
-                    <span>{why}</span>
-                  </li>
-                ))}
-              </ul>
-            </Section>
-          )}
+          {children}
 
           <Section title="Specifications">
             {product.isError && <p className="text-sm text-lk-red">Could not load details: {product.error.message}</p>}
@@ -248,7 +244,7 @@ function ProductDetails({ option, best, confirm }: { option: CartOption; best?: 
                 {/* eslint-disable-next-line @next/next/no-img-element -- remote catalog image */}
                 <img
                   src={p.side_image_url}
-                  alt={`${line.product_name}, side view`}
+                  alt={`${item.product_name}, side view`}
                   className="size-full object-contain"
                 />
               </div>
@@ -256,14 +252,66 @@ function ProductDetails({ option, best, confirm }: { option: CartOption; best?: 
           )}
         </div>
         <SheetFooter className="border-t-[0.5px] border-lk-border bg-white px-5 py-4">
-          <ConfirmButton confirm={confirm} />
+          {typeof footer === "function" ? footer(() => setOpen(false)) : footer}
         </SheetFooter>
       </SheetContent>
     </Sheet>
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function ProductDetails({ option, best, confirm }: { option: CartOption; best?: boolean; confirm: Confirm }) {
+  const { line } = option;
+  const reasons = whyPicked(line);
+  return (
+    <ProductSheet
+      product={line}
+      tags={<Tags line={line} best={best} inline />}
+      price={
+        <>
+          <span className="text-xl leading-7 font-semibold text-lk-strong tabular-nums">{rupees(line.total)}</span>
+          {line.discount > 0 && (
+            <span className="text-xs font-medium text-lk-subtle line-through tabular-nums">
+              {rupees(line.frame_price + line.lens_price)}
+            </span>
+          )}
+        </>
+      }
+      footer={<ConfirmButton confirm={confirm} />}
+    >
+      <Section title="Price">
+        <dl className="flex flex-col gap-1.5 text-sm">
+          <Row label="Frame" value={rupees(line.frame_price)} />
+          {line.lens_id && <Row label={line.lens_name ?? "Lenses"} value={rupees(line.lens_price)} />}
+          {line.offer_id && (
+            <Row label={`Offer ${line.offer_id}`} value={`−${rupees(line.discount)}`} className="text-lk-green" />
+          )}
+          <Row label="You pay (cash on delivery)" value={rupees(line.total)} strong />
+        </dl>
+      </Section>
+
+      <Section title="Delivery">
+        <p className="text-sm text-lk-ink">
+          {line.eta_days != null ? arrives(line.eta_days).replace(/^a/, "A") : "Delivery date shown when you order"}
+        </p>
+      </Section>
+
+      {reasons.length > 0 && (
+        <Section title="Why we picked it">
+          <ul className="flex flex-col gap-1.5 text-sm text-lk-ink">
+            {reasons.map((why) => (
+              <li key={why} className="flex items-start gap-2">
+                <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-lk-green" />
+                <span>{why}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+    </ProductSheet>
+  );
+}
+
+export function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-2.5 border-t-[0.5px] border-lk-border px-5 py-4 first-of-type:mt-4">
       <h4 className="text-xs font-medium tracking-wider text-lk-faint uppercase">{title}</h4>
@@ -384,7 +432,7 @@ export function OutcomeView({ outcome, onReply }: { outcome: Outcome; onReply: (
     <div className="flex flex-col gap-3">
       <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2" aria-label="Suggested frames">
         {options.map((o, i) => (
-          <ProductCard key={o.cart_id} option={o} best={i === 0} />
+          <ProductCard key={o.cart_id} option={o} best={i === 0 && options.length > 1} />
         ))}
       </div>
       <Checked rules={outcome.gate.rules} />

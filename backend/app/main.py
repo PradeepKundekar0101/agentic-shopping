@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # before app imports so SDKs see env vars
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pydantic import BaseModel, EmailStr, Field  # noqa: E402
@@ -23,8 +23,8 @@ from pydantic import BaseModel, EmailStr, Field  # noqa: E402
 from app import auth, graph, guard, policy, search_index, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
-from app.db import connect  # noqa: E402
-from app.models import Constraints, Line, Rx  # noqa: E402
+from app.db import connect, vocab  # noqa: E402
+from app.models import Classification, Constraints, Line, Rx  # noqa: E402
 from app.orchestrator import Turn  # noqa: E402
 from app.skills import invoke, manifest  # noqa: E402
 from app.streaming import sse_response  # noqa: E402
@@ -141,12 +141,13 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
     session_id: str | None = Field(None, max_length=64)
     ask_face: bool = False  # the chat UI asks about the shopper's face before recommending
+    product_id: str | None = Field(None, max_length=64)  # "Add to cart" in the shop: a cart for this frame only
 
 
 @app.post("/v1/chat")
 def chat(body: ChatIn, user: User):
     """Streams the agent's steps, then a cart / no_cart / clarify event, as Server-Sent Events."""
-    turn = Turn(body.message, body.session_id, user, ask_face=body.ask_face)
+    turn = Turn(body.message, body.session_id, user, ask_face=body.ask_face, product_id=body.product_id)
     return sse_response(_in_one_thread(turn))
 
 
@@ -193,6 +194,49 @@ def session(session_id: str, user: User):
         turns = conn.execute("SELECT request_id, text, outcome, result, latency_ms, cost_inr, created_at FROM turns "
                              "WHERE session_id = %s ORDER BY id", (session_id,)).fetchall()
     return {**s, "turns": turns}
+
+
+class FiltersIn(BaseModel):
+    """The shop's filter bar: the same fields the assistant fills from chat, so both always agree."""
+
+    classification: Classification | None = None
+    shapes: list[str] = Field([], max_length=20)
+    colors: list[str] = Field([], max_length=20)
+    frame_types: list[str] = Field([], max_length=10)
+    gender: Literal["Men", "Women"] | None = None
+    max_total: float | None = Field(None, gt=0, le=1_000_000)
+
+
+@app.put("/v1/session/{session_id}/filters")
+def set_filters(session_id: Annotated[str, Path(pattern=r"^S-[0-9a-f]{12}$")], body: FiltersIn, user: User):
+    """Overwrite the session's look and budget filters; everything else the assistant learned stays."""
+    v = vocab()  # the chat may have saved any catalog word, so check against all of them, not just the bar's
+    for field in ("shapes", "colors", "frame_types"):
+        known = {x.lower() for x in v[field]}
+        if bad := [x for x in getattr(body, field) if x.lower() not in known]:
+            raise HTTPException(422, f"Unknown {field}: {', '.join(bad)}")
+    with connect() as conn:
+        row = conn.execute("SELECT user_id, constraints FROM sessions WHERE session_id = %s", (session_id,)).fetchone()
+        if row and row["user_id"] != user:
+            raise HTTPException(404, "No such session")
+        c = Constraints.model_validate(row["constraints"]) if row and row["constraints"] else Constraints()
+        c = c.model_copy(update=body.model_dump())
+        conn.execute(
+            """INSERT INTO sessions (session_id, user_id, constraints) VALUES (%s, %s, %s)
+               ON CONFLICT (session_id) DO UPDATE SET constraints = EXCLUDED.constraints, updated_at = now()""",
+            (session_id, user, Jsonb(c.model_dump(mode="json"))))
+        conn.commit()
+    return c.model_dump(mode="json")
+
+
+# shortcut: colour words minus finish words, from today's vocabulary; curate in the data if the list grows noisy
+_FINISHES = {"dark", "light", "matte", "shiny", "demi", "milky"}
+
+
+def filter_options() -> dict[str, list[str]]:
+    v = vocab()
+    colors = {c.title(): None for c in v["colors"] if c.lower() not in _FINISHES}  # "BLACK" and "Black" are one
+    return {"shapes": v["shapes"], "frame_types": v["frame_types"], "colors": sorted(colors)}
 
 
 # ---------------------------------------------------------------- product details
@@ -471,4 +515,4 @@ def catalog(user: User, session_id: str | None = None, limit: int = Query(24, ge
         except Exception as e:  # ranking is a nicety; the filtered list stands without it
             log.warning("catalog ranking unavailable: %s", e)
     return {"total": len(rows), "products": rows[offset:offset + limit], "ranked_by": ranked_by,
-            "sizes": sizes, "constraints": c.model_dump(mode="json")}
+            "sizes": sizes, "constraints": c.model_dump(mode="json"), "options": filter_options()}

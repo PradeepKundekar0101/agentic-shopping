@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useRef, useState } from "react";
 import type { Outcome } from "@/lib/api";
 
 export type CartOutcome = Extract<Outcome, { type: "cart" }>;
@@ -15,6 +15,12 @@ type ShopState = {
   /** Large screens: the chat can take over the whole window. */
   chatFull: boolean;
   setChatFull: (full: boolean) => void;
+  /** Sends a message to the assistant from the shop, e.g. "Add to cart". The chat registers its sender here. */
+  ask: (text: string, productId?: string) => void;
+  senderRef: React.RefObject<((text: string, productId?: string) => void) | null>;
+  /** The assistant is answering; it takes one message at a time. */
+  chatBusy: boolean;
+  setChatBusy: (busy: boolean) => void;
 };
 
 const Ctx = createContext<ShopState | null>(null);
@@ -27,8 +33,18 @@ export function ShopStateProvider({ children }: { children: React.ReactNode }) {
   );
   const [chatOpen, setChatOpen] = useState(false);
   const [chatFull, setChatFull] = useState(false);
+  const [chatBusy, setChatBusy] = useState(false);
+  const senderRef = useRef<((text: string, productId?: string) => void) | null>(null);
+  const ask = useCallback((text: string, productId?: string) => {
+    setChatOpen(true); // small screens: show the reply coming in
+    senderRef.current?.(text, productId);
+  }, []);
   return (
-    <Ctx.Provider value={{ picks, setPicks, chatOpen, setChatOpen, chatFull, setChatFull }}>{children}</Ctx.Provider>
+    <Ctx.Provider
+      value={{ picks, setPicks, chatOpen, setChatOpen, chatFull, setChatFull, ask, senderRef, chatBusy, setChatBusy }}
+    >
+      {children}
+    </Ctx.Provider>
   );
 }
 

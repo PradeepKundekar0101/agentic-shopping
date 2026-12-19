@@ -132,13 +132,13 @@ export function Chat() {
   const { stop } = reply;
   useEffect(() => stop, [visit, stop]); // leaving a conversation stops its reply
 
-  const send = (raw: string) => {
+  const send = (raw: string, productId?: string) => {
     const text = raw.trim();
     if (!text || reply.isStreaming) return;
     setTurns((ts) => [...ts, { key: crypto.randomUUID(), text, steps: [], startedAt: Date.now() }]);
-    setDraft("");
+    if (!productId) setDraft(""); // a shop button must not eat what the shopper is typing
     void reply
-      .start((signal) => api.chat(text, sessionId, signal))
+      .start((signal) => api.chat(text, sessionId, signal, productId))
       .then(() => {
         void qc.invalidateQueries({ queryKey: ["sessions"] });
         void qc.invalidateQueries({ queryKey: ["catalog"] }); // the shop follows the new filters
@@ -148,7 +148,11 @@ export function Chat() {
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions }); // shared with the sidebar
   const shown = [...(history.data?.turns.map(fromStored) ?? []), ...turns];
   const lastTurn = turns[turns.length - 1];
-  const { setPicks, setChatOpen, chatOpen, chatFull, setChatFull } = useShopState(); // chatOpen: a hidden panel cannot scroll
+  const { setPicks, setChatOpen, chatOpen, chatFull, setChatFull, senderRef, setChatBusy } = useShopState(); // chatOpen: a hidden panel cannot scroll
+  useEffect(() => {
+    senderRef.current = send;
+  });
+  useEffect(() => setChatBusy(reply.isStreaming), [reply.isStreaming, setChatBusy]);
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -159,7 +163,8 @@ export function Chat() {
   const picks = latest?.type === "cart" ? latest : null;
   useEffect(() => setPicks(picks), [picks, setPicks]); // the provider ignores the same carts arriving again
 
-  const empty = !sessionId && turns.length === 0;
+  // A conversation the shop's filters started has no turns yet: still the welcome screen.
+  const empty = shown.length === 0 && (!sessionId || history.isSuccess);
   const title = sessions.data?.find((s) => s.session_id === sessionId)?.title ?? shown[0]?.text;
 
   return (
