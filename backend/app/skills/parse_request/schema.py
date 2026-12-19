@@ -9,6 +9,7 @@ from app.models import Constraints
 class Input(BaseModel):
     text: str = Field(min_length=1, max_length=10_000)
     today: date
+    canned: bool = False  # text we wrote ourselves (an offered choice): read by the rules parser, no model
 
 
 class EyePower(BaseModel):

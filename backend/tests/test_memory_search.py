@@ -7,6 +7,7 @@ import pytest
 
 from app import graph, llm, search_index
 from app.orchestrator import Turn
+from app.rules import FACE_SHAPE_SUITS, sizes_for
 from app.skills.parse_request.schema import Extraction
 
 pytestmark = pytest.mark.real_graph
@@ -28,7 +29,8 @@ def user(conn):
     uid = f"test-{uuid.uuid4().hex[:8]}"
     yield uid
     graph._write("MATCH (c:Customer {id: $k}) OPTIONAL MATCH (s:Session)-[:FOR]->(c) "
-                 "OPTIONAL MATCH (s)-[:HAS_CONSTRAINT]->(k:Constraint) DETACH DELETE k, s, c", k=f"user:{uid}")
+                 "OPTIONAL MATCH (s)-[:HAS_CONSTRAINT]->(k:Constraint) OPTIONAL MATCH (f:FaceProfile {id: $k}) "
+                 "DETACH DELETE k, s, c, f", k=f"user:{uid}")
 
 
 def stub_parse(monkeypatch, **fields):
@@ -90,6 +92,19 @@ def test_ordering_a_frame_clears_dislikes_of_what_it_is(user):
     graph.record_choice(session_id=sid, customer_key=f"user:{user}", product_id=pid)
     likes, avoids = _likes_and_avoids(user)
     assert shape in likes and shape not in avoids
+
+
+def test_face_photo_scan_is_in_the_graph(user):
+    key = f"user:{user}"
+    graph.record_face(customer_key=key, proportion="wide / short", shape="Oval")
+    graph.record_face(customer_key=key, proportion=None, shape="Round")  # a rescan the photo was unsure of the width
+    g = graph.user_graph([], key)
+    face = next(n for n in g["nodes"] if n["kind"] == "FaceProfile")
+    assert face["props"]["shape"] == "Round" and face["props"]["proportion"] == "wide / short"
+    assert face["props"]["source"] == "photo"
+    links = lambda t: {e["target"] for e in g["edges"] if e["type"] == t}  # noqa: E731
+    assert links("SUITS") == {f"Shape:{s}" for s in FACE_SHAPE_SUITS["Round"]}  # replaced, not added to
+    assert links("FITS") == {f"SizeBand:{s}" for s in sizes_for("wide / short")}  # kept from the first scan
 
 
 def test_mid_checkout_change_supersedes_and_rejects_in_the_graph(monkeypatch, user):

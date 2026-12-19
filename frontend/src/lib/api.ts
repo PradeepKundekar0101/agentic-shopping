@@ -124,6 +124,8 @@ export type Outcome =
       coupon_notes: string[];
       /** The shopper asked in chat to buy this cart: open its confirmation (never places it by itself). */
       confirm_cart_id?: string | null;
+      /** Ways to narrow picks made from the face alone. */
+      choices?: string[];
     }
   | {
       type: "no_cart";
@@ -210,6 +212,7 @@ export type StoredTurn = {
     eliminated?: Record<string, number>;
     error?: string;
     choices?: string[];
+    image?: string; // the shopper's face photo with its mesh, sent with this turn
     steps?: Step[];
     latency_ms?: number;
   } | null;
@@ -321,13 +324,14 @@ export const api = {
   sessions: () => request<SessionSummary[]>("/v1/sessions"),
   product: (id: string) => request<Product>(`/v1/products/${encodeURIComponent(id)}`),
   session: (id: string) => request<{ turns: StoredTurn[] }>(`/v1/session/${encodeURIComponent(id)}`),
-  chat: (message: string, sessionId: string | null, signal: AbortSignal, productId?: string) =>
+  chat: (message: string, sessionId: string | null, signal: AbortSignal, productId?: string, image?: string) =>
     streamEvents("/v1/chat", {
       body: JSON.stringify({
         message,
         session_id: sessionId ?? undefined,
         ask_face: true,
         product_id: productId,
+        image,
       }),
       headers: { "Content-Type": "application/json" },
       signal,
@@ -353,6 +357,13 @@ export const api = {
       `/v1/observability/traces${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`,
     ),
   trace: (traceId: string) => request<TraceDetail>(`/v1/observability/traces/${encodeURIComponent(traceId)}`),
+  /** Reads face width and shape from a photo; returns the chat message to send. The photo is not stored. */
+  face: async (photo: Blob): Promise<{ message: string }> => {
+    const form = new FormData();
+    form.append("photo", photo, "face.jpg");
+    const res = await fetch(`${API_URL}/v1/face`, { method: "POST", body: form, headers: auth() });
+    return (await ensureOk(res)).json();
+  },
   feedback: (requestId: string, value: 1 | -1) =>
     request<{ ok: boolean }>("/v1/feedback", json({ request_id: requestId, value })),
 };

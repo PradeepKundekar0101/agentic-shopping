@@ -59,6 +59,10 @@ function Dashboard({ sessionId }: { sessionId: string | null }) {
   const traces = list.data?.traces ?? [];
   const [picked, setPicked] = useState<string | null>(null);
   const selected = picked && traces.some((t) => t.trace_id === picked) ? picked : (traces[0]?.trace_id ?? null);
+  const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions }); // shared with the sidebar: titles
+  const titles = new Map(sessions.data?.map((x) => [x.session_id, x.title]));
+  // One group per conversation, newest conversation first (the list is newest first, and a Map keeps that order).
+  const groups = [...Map.groupBy(traces, (t) => t.session_id ?? t.trace_id).values()];
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -66,7 +70,8 @@ function Dashboard({ sessionId }: { sessionId: string | null }) {
         <div className="flex flex-col gap-0.5 pr-8">
           <SheetTitle className="font-heading text-xl font-semibold text-lk-strong">Traces</SheetTitle>
           <SheetDescription className="text-xs text-lk-muted">
-            Every agent turn as recorded in Langfuse: latency, model cost, tokens and the full span tree.
+            Every agent turn as recorded in Langfuse, grouped by conversation: latency, model cost, tokens and the
+            full span tree.
           </SheetDescription>
         </div>
         <div className="flex items-center gap-2">
@@ -74,7 +79,7 @@ function Dashboard({ sessionId }: { sessionId: string | null }) {
             {(
               [
                 ["session", "This conversation"],
-                ["all", "All my turns"],
+                ["all", "All conversations"],
               ] as const
             ).map(([v, label]) => (
               <button
@@ -121,8 +126,14 @@ function Dashboard({ sessionId }: { sessionId: string | null }) {
           <Kpis traces={traces} />
           <div className="flex min-h-0 flex-1 flex-col border-t-[0.5px] border-lk-border lg:flex-row">
             <ol className="shrink-0 border-lk-border lg:w-[340px] lg:overflow-y-auto lg:border-r-[0.5px]">
-              {traces.map((t) => (
-                <TraceRow key={t.trace_id} t={t} active={t.trace_id === selected} onPick={() => setPicked(t.trace_id)} />
+              {groups.map((g) => (
+                <Conversation
+                  key={g[0].trace_id}
+                  title={titles.get(g[0].session_id ?? "") ?? g[g.length - 1].input ?? g[0].name}
+                  traces={g}
+                  selected={selected}
+                  onPick={setPicked}
+                />
               ))}
             </ol>
             <div className="min-w-0 flex-1 border-t-[0.5px] border-lk-border lg:overflow-y-auto lg:border-t-0">
@@ -180,6 +191,52 @@ function Kpis({ traces }: { traces: TraceSummary[] }) {
   );
 }
 
+/** One conversation: its totals, then its turns (newest first). */
+function Conversation({
+  title,
+  traces,
+  selected,
+  onPick,
+}: {
+  title: string;
+  traces: TraceSummary[];
+  selected: string | null;
+  onPick: (traceId: string) => void;
+}) {
+  const time = traces.reduce((n, t) => n + (t.latency_ms ?? 0), 0);
+  const cost = traces.reduce((n, t) => n + t.cost_usd, 0);
+  return (
+    <li>
+      <details open className="group/conv">
+        <summary className="flex cursor-pointer list-none items-start gap-1.5 border-b-[0.5px] border-lk-border bg-lk-card px-5 py-2.5 outline-none hover:bg-lk-bg-muted focus-visible:bg-lk-bg-muted [&::-webkit-details-marker]:hidden">
+          <ChevronRight
+            className="mt-0.5 size-3.5 shrink-0 text-lk-faint transition-transform group-open/conv:rotate-90"
+            aria-hidden
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-sm font-medium text-lk-strong">{title}</span>
+            <span className="flex items-center gap-2 text-[11px] text-lk-muted tabular-nums">
+              <span>
+                {traces.length} turn{traces.length === 1 ? "" : "s"}
+              </span>
+              <span>{ms(time)}</span>
+              <span>{usd(cost)}</span>
+              <span className="ml-auto">
+                {formatDistanceToNowStrict(new Date(traces[0].start_time), { addSuffix: true })}
+              </span>
+            </span>
+          </span>
+        </summary>
+        <ol>
+          {traces.map((t) => (
+            <TraceRow key={t.trace_id} t={t} active={t.trace_id === selected} onPick={() => onPick(t.trace_id)} />
+          ))}
+        </ol>
+      </details>
+    </li>
+  );
+}
+
 function TraceRow({ t, active, onPick }: { t: TraceSummary; active: boolean; onPick: () => void }) {
   const o = outcomeOf(t.outcome);
   return (
@@ -189,7 +246,7 @@ function TraceRow({ t, active, onPick }: { t: TraceSummary; active: boolean; onP
         aria-current={active || undefined}
         onClick={onPick}
         className={cn(
-          "flex w-full flex-col gap-1 border-b-[0.5px] border-lk-border px-5 py-3 text-left outline-none hover:bg-lk-card focus-visible:bg-lk-card",
+          "flex w-full flex-col gap-1 border-b-[0.5px] border-lk-border py-3 pr-5 pl-10 text-left outline-none hover:bg-lk-card focus-visible:bg-lk-card",
           active && "bg-lk-indigo-soft hover:bg-lk-indigo-soft",
         )}
       >
@@ -224,7 +281,9 @@ function TraceView({ traceId }: { traceId: string }) {
     );
   const t = q.data;
   const root = t.observations.find((o) => !o.parent_id);
-  const total = t.latency_ms || 1;
+  const start = root?.offset_ms ?? 0;
+  // The root ends when the answer is sent; the verifier agent's review runs after it, so the scale is the last end.
+  const total = Math.max(1, t.latency_ms ?? 0, ...t.observations.map((o) => (o.offset_ms ?? 0) - start + (o.latency_ms ?? 0)));
   const cost = t.observations.reduce((n, o) => n + o.cost_usd, 0);
   const tokens = t.observations.reduce((n, o) => n + o.input_tokens + o.output_tokens, 0);
   const depth = depths(t.observations);
@@ -275,7 +334,7 @@ function TraceView({ traceId }: { traceId: string }) {
         <h3 className="text-[11px] font-medium tracking-wide text-lk-muted uppercase">Timeline</h3>
         <ol className="flex flex-col overflow-hidden rounded-xl border-[0.5px] border-lk-border">
           {rows.map((o) => (
-            <Span key={o.id} o={o} depth={depth.get(o.id) ?? 0} total={total} rootStart={root?.offset_ms ?? 0} />
+            <Span key={o.id} o={o} depth={depth.get(o.id) ?? 0} total={total} rootStart={start} />
           ))}
         </ol>
       </section>

@@ -1,6 +1,7 @@
 """End-to-end tests against the seeded local database. The parse model is stubbed (rules parser) so results are
 deterministic and free; everything else (skills, gate, policy, SQL functions) is real. Stock is restored after."""
 
+import base64
 import json
 import sys
 import threading
@@ -10,7 +11,7 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, guard, llm
+from app import auth, face, guard, llm
 from app.context import Ctx
 from app.db import connect
 from app.main import app
@@ -73,10 +74,38 @@ def test_health():
 def test_chat_streams_steps_then_a_verified_cart(no_model, conn):
     evs = chat("black rectangle frames under Rs 1000")
     kinds = [e["type"] for e in evs]
-    assert kinds[0] == "session" and "step" in kinds and kinds[-3:] == ["message", "trace", "done"]
+    # the answer (cart, message, trace) is sent before the verifier agent's REVIEW step
+    assert kinds[0] == "session" and kinds[-5:] == ["cart", "message", "trace", "step", "done"]
     cart = next(e for e in evs if e["type"] == "cart")
     assert cart["gate"]["passed"] and all(o["line"]["total"] <= 1000 for o in cart["options"])
     assert [e["step"] for e in evs if e["type"] == "step"][-2:] == ["VERIFY", "REVIEW"]
+
+
+def test_an_offered_choice_is_read_without_the_model(conn, monkeypatch):
+    """Tapping a choice we offered costs no parse call; the review after the answer is saved with the turn."""
+    from app import orchestrator, verifier_agent
+    from app.skills.parse_request.handler import normalize, rules_extract
+
+    for text in (orchestrator.FACE_OPTIONS + orchestrator.FACE_SHAPE_OPTIONS + orchestrator.START_OPTIONS
+                 + [f"Deliver to {c}" for c in orchestrator.CITY_OPTIONS] + ["Wide face, Round face (from my photo)"]):
+        c, _ = normalize(rules_extract(text), text, date.today())
+        assert c.face or c.face_shape or c.face_unsure or c.city or c.classification or c.shapes, text
+    c, _ = normalize(rules_extract("Eyeglasses under ₹2,000"), "Eyeglasses under ₹2,000", date.today())
+    assert (c.classification, c.max_total) == ("eyeframe", 2000)
+
+    asked = []
+
+    def fake(ctx, *, name, output, **kw):
+        asked.append(name)
+        return verifier_agent.Review(findings=[]) if output is verifier_agent.Review else None
+
+    monkeypatch.setattr(llm, "parse", fake)
+    first = chat("hello")
+    assert asked == ["parse_request.small"] and next(e for e in first if e["type"] == "clarify")["choices"]
+    evs = chat("Black rectangle frames", first[0]["session_id"])
+    assert asked == ["parse_request.small", "verifier_agent"] and any(e["type"] == "cart" for e in evs)
+    saved = conn.execute("SELECT result FROM turns WHERE request_id = %s", (evs[0]["request_id"],)).fetchone()
+    assert saved["result"]["review"] == [] and saved["result"]["steps"][-1]["step"] == "REVIEW"
 
 
 def test_verifier_findings_become_eval_candidates_and_promote(no_model, conn, monkeypatch, tmp_path):
@@ -269,12 +298,75 @@ def test_chat_ui_asks_about_the_face_before_recommending(no_model, conn):
     assert sizes <= {"Medium", "Wide", "Extra Wide"}, sizes  # the wide face set the size window
     assert all(o["line"]["frame_color"] == "Brown" for o in cart["options"])  # "round face" is not a round frame
     msg = next(e for e in evs if e["type"] == "message")["text"]
-    assert "suit a round face" in msg
+    assert "suit **a round face**" in msg
 
 
 def test_not_sure_skips_the_face_questions(no_model, conn):
     sid = ask("brown frames")[0]["session_id"]
     assert any(e["type"] == "cart" for e in ask("Not sure, skip", sid))
+
+
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 100
+
+
+def photo_reads(monkeypatch, reading):
+    """The face model answers `reading`; the parser falls back to rules and the photo bytes are captured."""
+    seen = {}
+
+    def fake(ctx, *, output, image=None, **_):
+        if output is face.FaceRead:
+            seen["image"] = image
+            return reading
+        return None
+
+    monkeypatch.setattr(llm, "parse", fake)
+    return seen
+
+
+def test_face_photo_shows_frames_for_the_face_and_offers_ways_to_narrow(monkeypatch, conn):
+    seen = photo_reads(monkeypatch, face.FaceRead(faces=1, face_width="wide", face_shape="round"))
+    r = client.post("/v1/face", files={"photo": ("me.jpg", JPEG, "image/jpeg")})
+    assert r.status_code == 200, r.text
+    assert seen["image"] == ("image/jpeg", JPEG)
+    text = r.json()["message"]
+    assert text == "Wide face, Round face (from my photo)"
+    image = "data:image/jpeg;base64," + base64.b64encode(JPEG).decode()
+    evs = events(client.post("/v1/chat", json={"message": text, "ask_face": True, "image": image}))
+    sid = evs[0]["session_id"]
+    cart = next(e for e in evs if e["type"] == "cart")  # picks right away, from the face alone
+    assert {o["line"]["frame_size"] for o in cart["options"]} <= {"Medium", "Wide", "Extra Wide"}
+    assert "Eyeglasses under ₹2,000" in cart["choices"]
+    assert next(e for e in evs if e["type"] == "message")["text"].startswith("Based on your face")
+    stored = client.get(f"/v1/session/{sid}").json()["turns"][0]["result"]
+    assert stored["image"] == image and stored["choices"] == cart["choices"]  # the photo stays in the chat
+    cart = next(e for e in ask("brown frames", sid) if e["type"] == "cart")  # narrowing keeps the face
+    assert all(o["line"]["frame_color"] == "Brown" for o in cart["options"]) and not cart["choices"]
+
+
+def test_chat_rejects_an_image_that_is_not_a_jpeg_data_url():
+    for bad in ("data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,bm90IGEganBlZw==", "not a url"):
+        assert client.post("/v1/chat", json={"message": "hi", "image": bad}).status_code == 422
+
+
+def test_face_photo_only_width_still_asks_the_shape(monkeypatch, conn):
+    photo_reads(monkeypatch, face.FaceRead(faces=1, face_width="narrow", face_shape="unsure"))
+    text = client.post("/v1/face", files={"photo": ("me.jpg", JPEG, "image/jpeg")}).json()["message"]
+    sid = ask(text)[0]["session_id"]
+    q = next(e for e in ask("brown frames", sid) if e["type"] == "clarify")
+    assert "Round face" in q["choices"]
+
+
+def test_face_photo_rejects_bad_input(monkeypatch):
+    photo_reads(monkeypatch, face.FaceRead(faces=2, face_width="wide", face_shape="oval"))
+    assert client.post("/v1/face", files={"photo": ("x.jpg", b"not an image", "image/jpeg")}).status_code == 415
+    big = JPEG + b"0" * (5 * 1024 * 1024)
+    assert client.post("/v1/face", files={"photo": ("x.jpg", big, "image/jpeg")}).status_code == 413
+    r = client.post("/v1/face", files={"photo": ("x.jpg", JPEG, "image/jpeg")})
+    assert r.status_code == 422 and "more than one face" in r.json()["detail"]
+    photo_reads(monkeypatch, face.FaceRead(faces=1, face_width="unsure", face_shape="unsure"))
+    assert client.post("/v1/face", files={"photo": ("x.jpg", JPEG, "image/jpeg")}).status_code == 422
+    photo_reads(monkeypatch, None)
+    assert client.post("/v1/face", files={"photo": ("x.jpg", JPEG, "image/jpeg")}).status_code == 503
 
 
 def test_product_details(conn):

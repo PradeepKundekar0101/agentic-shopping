@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { LogOut, SquarePen } from "lucide-react";
+import { LogOut, ShieldCheck, SquarePen } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -59,6 +59,12 @@ export function AppSidebar({ token }: { token: string }) {
                 sessionId={idFromPath(pathname)}
                 trigger={<SidebarMenuButton className="text-lk-text" />}
               />
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton className="text-lk-text" render={<Link href="/guardrails" onClick={close} />}>
+                <ShieldCheck aria-hidden />
+                <span>Guardrails</span>
+              </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroup>

@@ -51,6 +51,7 @@ def no_shared_memory(request, monkeypatch):
     monkeypatch.setattr(g, "read_preferences", lambda key: {"prefers": {}, "avoids": {"shapes": [], "colors": [], "frame_types": []}})
     monkeypatch.setattr(g, "record_turn", lambda **_: None)
     monkeypatch.setattr(g, "record_choice", lambda **_: None)
+    monkeypatch.setattr(g, "record_face", lambda **_: None)
 
 
 @pytest.fixture(autouse=True)

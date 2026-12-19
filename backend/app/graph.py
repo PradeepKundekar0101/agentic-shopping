@@ -1,7 +1,7 @@
 """Neo4j context graph (semantic memory).
 
 Static: Product -> Brand / Shape / Color / FrameType / SizeBand, Lens -[:COMPATIBLE_WITH {max_abs_sph}]-> FrameType,
-Offer -[:APPLIES_TO]-> Brand, Warehouse -[:SHIPS_TO]-> City, Customer -[:HAS_FACE]-> FaceProfile -[:FITS]-> SizeBand,
+Offer -[:APPLIES_TO]-> Brand, Warehouse -[:SHIPS_TO]-> City, Customer -[:HAS_FACE]-> FaceProfile -[:FITS]-> SizeBand (-[:SUITS]-> Shape after a face photo),
 Customer -[:HAS_RX]-> Prescription -[:NEEDS]-> Lens, Customer -[:BOUGHT {date}]-> Product.
 Dynamic, written every turn: Session -[:FOR]-> Customer, Session -[:HAS_CONSTRAINT]-> Constraint (superseded_by on
 change), Session -[:SHOWN | REJECTED {reason} | CHOSE]-> Product, Customer -[:PREFERS {weight} | AVOIDS]-> Color/Shape/
@@ -21,7 +21,7 @@ from neo4j import Driver, GraphDatabase
 
 from app.config import config, fit_rules
 from app.models import Eye, Rx
-from app.rules import pick_lens, sizes_for
+from app.rules import FACE_SHAPE_SUITS, pick_lens, sizes_for
 
 log = logging.getLogger(__name__)
 KINDS = {"color": "Color", "shape": "Shape", "brand": "Brand", "frame_type": "FrameType"}
@@ -240,6 +240,24 @@ def record_choice(*, session_id: str, customer_key: str, product_id: str) -> Non
            pid=product_id, sid=session_id, cust=customer_key, w=config()["graph"]["prefer_weight_chosen"])
 
 
+def record_face(*, customer_key: str, proportion: str | None, shape: str | None) -> None:
+    """A face photo scan: the shopper's FaceProfile, the frame sizes that fit it and the frame shapes that suit it.
+    A part the photo could not judge (None) keeps what the profile already had."""
+    _write("""
+        MERGE (c:Customer {id: $cust})
+        MERGE (f:FaceProfile {id: $cust})
+          SET f.proportion = coalesce($proportion, f.proportion), f.shape = coalesce($shape, f.shape),
+              f.source = 'photo', f.scanned_at = datetime()
+        MERGE (c)-[:HAS_FACE]->(f)""", cust=customer_key, proportion=proportion, shape=shape)
+    for rel, label, names in (("FITS", "SizeBand", sizes_for(proportion) if proportion else []),
+                              ("SUITS", "Shape", FACE_SHAPE_SUITS.get(shape or "", []))):
+        if names:  # the new scan replaces the old links of this kind
+            _write(f"""MATCH (f:FaceProfile {{id: $cust}})
+                       OPTIONAL MATCH (f)-[old:{rel}]->() DELETE old
+                       WITH DISTINCT f UNWIND $names AS n
+                       MERGE (x:{label} {{name: n}}) MERGE (f)-[:{rel}]->(x)""", cust=customer_key, names=names)
+
+
 def customer_key(customer_id: str | None, user_id: str) -> str:
     """A known customer id when the shopper gave one, else the API user (so memory works without an id)."""
     return customer_id or f"user:{user_id}"
@@ -255,7 +273,7 @@ _USER_GRAPH = [
     """MATCH (a:Customer)-[r:PREFERS|AVOIDS|HAS_FACE|HAS_RX|BOUGHT]->(b) WHERE a.id IN $cids
        RETURN labels(a)[0] AS al, properties(a) AS a, type(r) AS t, properties(r) AS rp,
               labels(b)[0] AS bl, properties(b) AS b""",
-    """MATCH (c:Customer)-[:HAS_FACE|HAS_RX]->(a)-[r:FITS|NEEDS]->(b) WHERE c.id IN $cids
+    """MATCH (c:Customer)-[:HAS_FACE|HAS_RX]->(a)-[r:FITS|SUITS|NEEDS]->(b) WHERE c.id IN $cids
        RETURN labels(a)[0] AS al, properties(a) AS a, type(r) AS t, properties(r) AS rp,
               labels(b)[0] AS bl, properties(b) AS b""",
 ]

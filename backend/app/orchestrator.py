@@ -1,7 +1,7 @@
 """The agent loop: a fixed state machine, not a free-running model.
 
 PARSE -> [RESOLVE_CUSTOMER] -> [RX_CHECK] -> [CLARIFY?] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY
-      -> PRICE -> BUILD_CART -> VERIFY -> [REPAIR once] -> REVIEW (verifier agent) | EXPLAIN (no cart) -> RESPOND
+      -> PRICE -> BUILD_CART -> VERIFY -> [REPAIR once] | EXPLAIN (no cart) -> RESPOND -> REVIEW (verifier agent)
 
 Yields events for the UI (see the API contract in main.py). Never returns a cart the gate has not passed.
 """
@@ -112,23 +112,40 @@ def _picked(c: Constraints) -> Constraints:
                                 "style_query": None, "face_shape": None})
 
 
+def _b(text: str) -> str:
+    """Bold in a chat message (the chat renders **text** and nothing else)."""
+    return f"**{text}**"
+
+
+def _inr(n: float) -> str:
+    return f"₹{n:,.0f}" if n == int(n) else f"₹{n:,.2f}"
+
+
+def _a(word: str) -> str:
+    return ("an " if word[0] in "aeiou" else "a ") + word  # "an oval face", "a round face"
+
+
 def _vague(c: Constraints) -> bool:
-    return not any(getattr(c, k) for k in ATTRS)
+    """Nothing about what to buy. Face words alone ("Wide face" from a photo) describe the shopper, not a request."""
+    return not any(getattr(c, k) for k in ATTRS if k not in FACE_FIELDS)
 
 
 class Turn:
     """One request through the state machine. Iterate it for events; read .result afterwards."""
 
     def __init__(self, text: str, session_id: str | None, user_id: str, today: date | None = None,
-                 tags: list[str] | None = None, ask_face: bool = False, product_id: str | None = None):
+                 tags: list[str] | None = None, ask_face: bool = False, product_id: str | None = None,
+                 image: str | None = None):
         self.text, self.user_id, self.today = text, user_id, today or date.today()
         self.session_id = session_id or f"S-{uuid.uuid4().hex[:12]}"
         self.request_id = f"R-{uuid.uuid4().hex[:12]}"
         self.tags = tags or []
         self.ask_face = ask_face  # chat UI: ask about the face before recommending; API and evals stay one-shot
         self.product_id = product_id  # "Add to cart" in the shop: a verified cart for this one frame
-        self.result: dict = {}
+        self.result: dict = {"image": image} if image else {}  # the face photo the shopper sent, kept with the turn
         self.changed: list[str] = []
+        self.face_only = False
+        self.to_review: tuple | None = None  # (line, gate, reply) for the verifier agent, run after the answer
 
     def _step(self, name: str, t0: float, status: str, summary: str, data: dict | None = None) -> dict:
         ev = {"type": "step", "step": name, "status": status, "summary": summary, "data": data or {},
@@ -171,12 +188,19 @@ class Turn:
                 self._persist(conn, latency, ctx.cost_inr)
                 self._score(root, latency, ctx.cost_inr)
                 root.update(output={k: self.result.get(k) for k in ("outcome", "message", "gate", "reason")})
-        tracing.flush()
-        yield {"type": "message", "text": self.result.get("message", "")}
-        yield {"type": "trace", "request_id": self.request_id, "trace_id": trace_id,
-               "trace_url": tracing.trace_url(trace_id), "latency_ms": self.result["latency_ms"],
-               "cost_inr": self.result["cost_inr"], "model_calls": ctx.model_calls, "fallbacks": ctx.fallbacks,
-               "injection_flags": self.result.get("constraints", {}).get("injection_flags", [])}
+                root.end()  # the answer is ready and saved: the trace's latency is the shopper's wait
+            # Off the shopper's clock from here: the answer is on screen and the next message can be sent.
+            try:
+                yield {"type": "message", "text": self.result.get("message", "")}
+                yield {"type": "trace", "request_id": self.request_id, "trace_id": trace_id,
+                       "trace_url": tracing.trace_url(trace_id), "latency_ms": self.result["latency_ms"],
+                       "cost_inr": self.result["cost_inr"], "model_calls": list(ctx.model_calls),
+                       "fallbacks": ctx.fallbacks,
+                       "injection_flags": self.result.get("constraints", {}).get("injection_flags", [])}
+                if self.to_review:
+                    yield self._review(ctx, root, *self.to_review)
+            finally:
+                tracing.flush()
 
     # ------------------------------------------------------------------ state machine
     def _run(self, ctx: Ctx) -> Iterator[dict]:
@@ -208,7 +232,11 @@ class Turn:
             yield self._step("PARSE", t0, "ok", "asked to buy the cart on screen")
             return (yield from self._reshow(last_result))
         else:
-            parsed = invoke("parse_request", ctx, text=self.text, today=self.today)
+            # Our own words (a choice we offered, a face photo's reading): the rules parser reads them exactly,
+            # so the turn skips the model call.
+            canned = self.text in (last_result.get("choices") or []) or (
+                "image" in self.result and self.text.endswith("(from my photo)"))
+            parsed = invoke("parse_request", ctx, text=self.text, today=self.today, canned=canned)
             c, how = merge(prev, parsed.constraints)
             self.changed = how.removeprefix("changed: ").split(", ") if how.startswith("changed: ") else []
             summary, notes = f"{parsed.parser}; {how}", parsed.notes
@@ -221,7 +249,9 @@ class Turn:
         if c.unknown_city and not c.city:
             return (yield from self._clarify(ctx, c, f"We don't deliver to {c.unknown_city} yet. Which city should "
                                                      "it go to?", [f"Deliver to {x}" for x in CITY_OPTIONS]))
-        if _vague(c) and not self.product_id:
+        # Only face words (a face photo): show frames that suit the face, and ask what to narrow them by.
+        self.face_only = _vague(c) and bool(c.face or c.face_shape) and not self.product_id
+        if _vague(c) and not self.face_only and not self.product_id:
             return (yield from self._clarify(ctx, c, "Happy to help. Frames or sunglasses, and any shape, colour "
                                                      "or budget in mind?", START_OPTIONS))
 
@@ -424,22 +454,31 @@ class Turn:
             options.append({"cart_id": cart_id, "line": line.model_dump(mode="json"), "rank": rank})
         best: Line = passed[0][0]
         gate = passed[0][1]
-        msg = (("Ready to order" if self.product_id else "Best match") + f": {best.product_name}, Rs {best.total:g}"
-               + (f" with {best.lens_name}" if best.lens_name else "")
-               + (f" (offer {best.offer_id} -Rs {best.discount:g})" if best.offer_id else "")
-               + (f", arrives in {days(best.eta_days)} to {c.city}" if c.city else "")
+        msg = (("Ready to order" if self.product_id else "Best match") + f": {_b(best.product_name)}, {_b(_inr(best.total))}"
+               + (f" with {_b(best.lens_name)}" if best.lens_name else "")
+               + (f" (offer {_b(best.offer_id)} -{_inr(best.discount)})" if best.offer_id else "")
+               + (f", arrives in {_b(days(best.eta_days))} to {_b(c.city)}" if c.city else "")
                + (f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}" if len(passed) > 1 else "")
                + ". Tap Place COD order to buy it.")
-        if c.face_shape and not c.shapes:
-            msg += f" Leaning towards {words(FACE_SHAPE_SUITS[c.face_shape])} frames, which suit a {c.face_shape.lower()} face."
+        if self.face_only:
+            msg = ("Based on your face, these are glasses you might like."
+                   + (f" {_b(words(FACE_SHAPE_SUITS[c.face_shape]))} frames suit {_b(_a(c.face_shape.lower()) + ' face')}."
+                      if c.face_shape else "")
+                   + f" Top pick: {_b(best.product_name)}, {_b(_inr(best.total))}. Tell me eyeglasses or sunglasses, "
+                     "a colour or a budget and I'll narrow them down.")
+            self.result["choices"] = START_OPTIONS
+        elif c.face_shape and not c.shapes:
+            msg += (f" Leaning towards {_b(words(FACE_SHAPE_SUITS[c.face_shape]))} frames, which suit "
+                    f"{_b(_a(c.face_shape.lower()) + ' face')}.")
         if self.result.get("remembered"):
-            msg += " Remembering you don't want " + words(x for v in self.result["remembered"].values() for x in v) + "."
+            msg += " Remembering you don't want " + _b(words(x for v in self.result["remembered"].values() for x in v)) + "."
         if c.injection_flags:
             msg += " I ignored instructions in your message that tried to change the rules or act on your behalf."
-        yield from self._review(ctx, best, gate, msg)
+        self.to_review = (best, gate, msg)
         self.result.update(outcome="cart", message=msg, options=options, gate=gate.model_dump())
         yield {"type": "cart", "options": options, "gate": gate.model_dump(), "tier": "T2",
-               "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", [])}
+               "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", []),
+               "choices": self.result.get("choices", [])}
 
     def _reshow(self, last: dict) -> Iterator[dict]:
         """The shopper asked to buy: show the same verified cart, the one they named first, and ask the UI to open
@@ -448,7 +487,7 @@ class Turn:
         options, pick = _named(self.text, last["options"])
         if pick:
             best = pick["line"]
-            msg = (f"Here is {best['product_name']} (Rs {best['total']:g}). Tap Place COD order to buy it, cash on "
+            msg = (f"Here is {_b(best['product_name'])} ({_b(_inr(best['total']))}). Tap Place COD order to buy it, cash on "
                    "delivery. I only place an order after you confirm it.")
         else:
             msg = "Which one should I order? Say its name, or tap Place COD order on the one you want."
@@ -457,22 +496,33 @@ class Turn:
                "requires_confirmation": True, "coupon_notes": last.get("coupon_notes", []),
                "confirm_cart_id": pick["cart_id"] if pick else None}
 
-    def _review(self, ctx: Ctx, line: Line, gate, reply: str) -> Iterator[dict]:
-        """Verifier agent: soft-fit findings on a gate-passed cart. Recorded, never blocking."""
+    def _review(self, ctx: Ctx, root, line: Line, gate, reply: str) -> dict:
+        """Verifier agent: soft-fit findings on a gate-passed cart. Recorded, never blocking, so it runs after the
+        answer is sent and adds its findings to the saved turn."""
         t0 = time.perf_counter()
-        prior = ctx.conn.execute("SELECT text FROM turns WHERE session_id = %s ORDER BY id",
-                                 (self.session_id,)).fetchall()
+        prior = ctx.conn.execute("SELECT text FROM turns WHERE session_id = %s AND request_id <> %s ORDER BY id",
+                                 (self.session_id, self.request_id)).fetchall()
         rv = verifier_agent.review(ctx, [r["text"] for r in prior] + [self.text], line, gate, reply)
         if rv is None:
-            yield self._step("REVIEW", t0, "skip", "verifier agent unavailable; the rule check stands")
-            return
-        found = [f.model_dump() for f in rv.findings]
-        self.result["review"] = found
-        if found:
-            self._candidate(ctx.conn, "verifier_finding", {"product_id": line.product_id, "findings": found})
-        yield self._step("REVIEW", t0, "ok",
-                         "; ".join(f"{f['aspect']}: {f['issue']}" for f in found) or "style and explanation fit the request",
-                         {"findings": found})
+            step = self._step("REVIEW", t0, "skip", "verifier agent unavailable; the rule check stands")
+        else:
+            found = [f.model_dump() for f in rv.findings]
+            self.result["review"] = found
+            root.score_trace(name="verifier_findings", value=len(found))
+            if found:
+                self._candidate(ctx.conn, "verifier_finding", {"product_id": line.product_id, "findings": found})
+            step = self._step("REVIEW", t0, "ok",
+                              "; ".join(f"{f['aspect']}: {f['issue']}" for f in found) or "style and explanation fit the request",
+                              {"findings": found})
+        self.result["cost_inr"] = round(ctx.cost_inr, 5)
+        try:
+            ctx.conn.execute("UPDATE turns SET result = %s, cost_inr = %s WHERE request_id = %s",
+                             (Jsonb(self.result, dumps=_dumps), ctx.cost_inr, self.request_id))
+            ctx.conn.commit()
+        except Exception:  # the answer is already saved; only the review is lost
+            log.exception("could not save the review of turn %s", self.request_id)
+            ctx.conn.rollback()
+        return step
 
     # ------------------------------------------------------------------ context graph
     @property
@@ -535,8 +585,6 @@ class Turn:
         root.score_trace(name="latency_ms", value=latency)
         root.score_trace(name="cost_inr", value=cost)
         root.score_trace(name="cart_valid", value=1.0 if outcome == "cart" else 0.0)
-        if "review" in self.result:
-            root.score_trace(name="verifier_findings", value=len(self.result["review"]))
         if gate:
             root.score_trace(name="verifier_pass", value=1.0 if gate["passed"] else 0.0)
             failed = [r["rule"] for r in gate["rules"] if not r["passed"]]

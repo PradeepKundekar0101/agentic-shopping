@@ -30,6 +30,9 @@ class _Null:
     def score(self, **_):
         pass
 
+    def end(self):
+        pass
+
 
 @contextmanager
 def trace(name: str, *, session_id: str, user_id: str, request_id: str, tags: list[str], input=None, metadata=None):
@@ -38,11 +41,19 @@ def trace(name: str, *, session_id: str, user_id: str, request_id: str, tags: li
         yield _Null()
         return
     from langfuse import propagate_attributes
+    from opentelemetry import trace as otel_trace
 
     with propagate_attributes(session_id=session_id, user_id=user_id, tags=tags, trace_name=name,
                               metadata={"request_id": request_id, **(metadata or {})}):
-        with _client().start_as_current_observation(name=name, as_type="agent", input=input) as root:
-            yield root
+        # end_on_exit=False: a caller may end the root early (the chat turn does, once the answer is sent) and
+        # keep adding spans to the trace; otherwise it ends here.
+        with _client().start_as_current_observation(name=name, as_type="agent", input=input,
+                                                    end_on_exit=False) as root:
+            try:
+                yield root
+            finally:
+                if otel_trace.get_current_span().is_recording():
+                    root.end()
 
 
 @contextmanager

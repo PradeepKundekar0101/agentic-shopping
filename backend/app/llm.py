@@ -8,6 +8,7 @@ import time
 os.environ.setdefault("ANTHROPIC_OPEN_TELEMETRY", "false")
 
 import anthropic  # noqa: E402
+import base64  # noqa: E402
 from typing import TypeVar
 
 from pydantic import BaseModel
@@ -36,15 +37,16 @@ def cost_inr(model: str, input_tokens: int, output_tokens: int) -> float:
 
 
 def parse(ctx: Ctx, *, name: str, role: str, why: str, system: str, user: str,
-                        output: type[T], max_tokens: int = 1024) -> T | None:
-    """Structured call. Returns None (caller falls back to code) on budget breach, API error or refusal."""
+                        output: type[T], max_tokens: int = 1024, image: tuple[str, bytes] | None = None) -> T | None:
+    """Structured call. Returns None (caller falls back to code) on budget breach, API error or refusal.
+    `image` is (media type, bytes). It goes to the model only: traces and tool records keep the text alone."""
     model = config()["models"][role]
     if ctx.cost_inr >= config()["budgets"]["max_cost_inr"]:
         ctx.fallbacks.append(f"{name}: budget_exceeded")
         return None
     t0 = time.perf_counter()
     with ctx.tool("llm", name, model=model, why=why, prompt=short(user, 600)) as rec, \
-            tracing.span(name, as_type="generation", model=model, input={"system": system, "user": user},
+            tracing.span(name, as_type="generation", model=model, input={"system": system, "user": user, "image": bool(image)},
                          metadata={"why": why}) as gen:
         try:
             # Extraction needs no reasoning: Haiku runs with thinking off (about 1 s); Opus 5.5 cannot turn
@@ -52,7 +54,7 @@ def parse(ctx: Ctx, *, name: str, role: str, why: str, system: str, user: str,
             thinking = {"type": "disabled"} if model.startswith("claude-haiku") else {"type": "adaptive"}
             resp = client().messages.parse(
                 model=model, max_tokens=max_tokens, thinking=thinking, output_config={"effort": "low"},
-                system=system, messages=[{"role": "user", "content": user}], output_format=output,
+                system=system, messages=[{"role": "user", "content": _content(user, image)}], output_format=output,
             )
         except anthropic.APIError as e:
             log.warning("%s failed: %s", name, e)
@@ -76,3 +78,12 @@ def parse(ctx: Ctx, *, name: str, role: str, why: str, system: str, user: str,
             ctx.fallbacks.append(f"{name}: {resp.stop_reason}")
             return None
         return resp.parsed_output
+
+
+def _content(user: str, image: tuple[str, bytes] | None) -> str | list[dict]:
+    if image is None:
+        return user
+    media_type, data = image
+    return [{"type": "image", "source": {"type": "base64", "media_type": media_type,
+                                         "data": base64.b64encode(data).decode()}},
+            {"type": "text", "text": user}]

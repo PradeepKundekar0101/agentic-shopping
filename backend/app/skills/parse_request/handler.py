@@ -202,6 +202,9 @@ def normalize(e: Extraction, text: str, today: date) -> tuple[Constraints, list[
 
 
 def run(inp: Input, ctx: Ctx) -> Output:
+    if inp.canned:
+        c, notes = normalize(rules_extract(inp.text), inp.text, inp.today)
+        return Output(constraints=c, parser="rules", notes=notes)
     user = f"<request>\n{inp.text}\n</request>"
     system = SYSTEM.format(**{k: ", ".join(vocab()[k]) for k in ("shapes", "frame_types", "colors")})
     parser = "model_small"

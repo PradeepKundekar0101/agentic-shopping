@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import logging
 import os
 import queue
@@ -15,12 +17,12 @@ from dotenv import load_dotenv
 
 load_dotenv()  # before app imports so SDKs see env vars
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query  # noqa: E402
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, UploadFile  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
-from pydantic import BaseModel, EmailStr, Field  # noqa: E402
+from pydantic import BaseModel, EmailStr, Field, field_validator  # noqa: E402
 
-from app import auth, graph, guard, policy, search_index, tracing  # noqa: E402
+from app import auth, face, graph, guard, policy, search_index, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
 from app.db import connect, vocab  # noqa: E402
@@ -137,18 +139,82 @@ def login(body: Credentials):
 
 
 # ---------------------------------------------------------------- chat
+MAX_TURN_IMAGE_CHARS = 400_000  # a 640 px JPEG is about 60 KB; base64 adds a third
+
+
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
     session_id: str | None = Field(None, max_length=64)
     ask_face: bool = False  # the chat UI asks about the shopper's face before recommending
     product_id: str | None = Field(None, max_length=64)  # "Add to cart" in the shop: a cart for this frame only
+    # The face photo with its mesh, drawn in the browser: shown in the chat and kept with the turn.
+    image: str | None = Field(None, max_length=MAX_TURN_IMAGE_CHARS)
+
+    @field_validator("image")
+    @classmethod
+    def _jpeg_data_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        head, _, data = v.partition(",")
+        try:
+            ok = head == "data:image/jpeg;base64" and _image_type(base64.b64decode(data, validate=True)) == "image/jpeg"
+        except binascii.Error:
+            ok = False
+        if not ok:
+            raise ValueError("image must be a JPEG data URL")
+        return v
 
 
 @app.post("/v1/chat")
 def chat(body: ChatIn, user: User):
     """Streams the agent's steps, then a cart / no_cart / clarify event, as Server-Sent Events."""
-    turn = Turn(body.message, body.session_id, user, ask_face=body.ask_face, product_id=body.product_id)
+    turn = Turn(body.message, body.session_id, user, ask_face=body.ask_face, product_id=body.product_id,
+                image=body.image)
     return sse_response(_in_one_thread(turn))
+
+
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+def _image_type(data: bytes) -> str | None:
+    """The media type from the file's own bytes; the browser's content type is not trusted."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@app.post("/v1/face")
+def face_photo(photo: UploadFile, user: User):
+    """Reads face width and shape from a photo and returns the chat message to send. The photo is not stored."""
+    data = photo.file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "That photo is too large. Please use one under 5 MB.")
+    media_type = _image_type(data)
+    if media_type is None:
+        raise HTTPException(415, "Please use a JPEG, PNG or WebP photo.")
+    request_id = f"R-{uuid.uuid4().hex[:12]}"
+    with connect() as conn, tracing.trace("face_photo", session_id=None, user_id=user, request_id=request_id, tags=["face"],
+                                          input={"bytes": len(data), "type": media_type}):
+        ctx = Ctx(conn=conn, today=date.today(), request_id=request_id, session_id="", user_id=user)
+        reading = face.read(ctx, media_type, data)
+    if reading is None:
+        raise HTTPException(503, "I couldn't read the photo right now. Please pick your face shape instead.")
+    if reading.faces != 1:
+        raise HTTPException(422, "I couldn't find a face in that photo." if reading.faces == 0 else
+                            "I see more than one face. Please use a photo with just you in it.")
+    text = face.message(reading)
+    if text is None:
+        raise HTTPException(422, "I couldn't judge your face shape. Try a front-facing photo in good light.")
+    try:  # the scan joins the shopper's memory; the chat works without it
+        graph.record_face(customer_key=graph.customer_key(None, user), proportion=face.proportion(reading),
+                          shape=face.shape(reading))
+    except Exception as e:
+        log.warning("graph face write failed: %s", e)
+    return {"face_width": reading.face_width, "face_shape": reading.face_shape, "message": text}
 
 
 async def _in_one_thread(events) -> AsyncIterator[dict]:

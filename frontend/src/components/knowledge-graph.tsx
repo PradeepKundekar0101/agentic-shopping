@@ -53,6 +53,7 @@ const RELATIONS: Record<string, { label: string; stroke: string; dash?: string; 
   HAS_FACE: { label: "face", stroke: "#db2777", length: 70 },
   HAS_RX: { label: "prescription", stroke: "#2563eb", length: 70 },
   FITS: { label: "fits size", stroke: "#ca8a04", length: 50 },
+  SUITS: { label: "suits shape", stroke: "#db2777", dash: "4 3", length: 60 },
   NEEDS: { label: "needs lens", stroke: "#16a34a", length: 50 },
   OF_BRAND: { label: "brand", stroke: "#d4d4d4", length: 80 },
   HAS_SHAPE: { label: "shape", stroke: "#d4d4d4", length: 80 },
@@ -646,7 +647,7 @@ function Details({
             </p>
           </div>
           <ul className="flex flex-col gap-2 text-xs text-lk-text">
-            {["PREFERS", "AVOIDS", "SHOWN", "REJECTED", "CHOSE", "SUPERSEDED_BY"].map((t) => (
+            {["PREFERS", "AVOIDS", "SHOWN", "REJECTED", "CHOSE", "SUPERSEDED_BY", "SUITS"].map((t) => (
               <li key={t} className="flex items-center gap-2.5">
                 <svg width="28" height="8" aria-hidden className="shrink-0">
                   <line
