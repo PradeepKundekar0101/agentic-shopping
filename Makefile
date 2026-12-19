@@ -6,7 +6,7 @@
 DATA ?= data/generated
 DATA_ABS := $(abspath $(DATA))
 
-.PHONY: setup db seed index eval eval-hard test api web
+.PHONY: setup db seed index eval eval-hard promote test api web
 
 setup:            ## install backend + frontend deps, start local Postgres
 	cd backend && uv sync
@@ -28,6 +28,9 @@ eval:             ## run every eval set through the real agent; prints pass rate
 
 eval-hard:        ## only the hand-written dirty cases
 	cd backend && FIT_RULES_PATH=$(DATA_ABS)/fit_rules.json uv run python -m evals.run --only hard_v1
+
+promote:          ## list eval candidates; ID=<id> EXPECT=cart|no_valid_cart|clarify adds one to regressions; DISMISS=<id>
+	cd backend && uv run python -m evals.promote $(if $(ID),--id $(ID) --expect $(EXPECT)) $(if $(DISMISS),--dismiss $(DISMISS))
 
 test:             ## unit + end-to-end tests (needs the seeded database)
 	cd backend && FIT_RULES_PATH=$(DATA_ABS)/fit_rules.json uv run pytest -q
