@@ -1,43 +1,81 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useState } from "react";
+import { OutcomeView, ReviewQueue, Steps, TurnFooter } from "@/components/shop";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Streamdown } from "streamdown";
+import { Card, CardContent } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { useStream } from "@/hooks/use-stream";
-import { api } from "@/lib/api";
+import { api, type Outcome, type Step, type StreamEvent, type TraceInfo } from "@/lib/api";
 
-const MAX_IMAGES = 4; // matches the backend limit
+type Turn = {
+  id: number;
+  text: string;
+  steps: Step[];
+  message?: string;
+  outcome?: Outcome;
+  trace?: TraceInfo;
+};
+
+const EXAMPLE = "black rectangle frames for a wide face, under Rs 2,000, blue-cut lenses, delivered to Pune by Friday";
 
 export default function Home() {
   const [message, setMessage] = useState("");
-  const [images, setImages] = useState<File[]>([]);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const health = useQuery({ queryKey: ["health"], queryFn: api.health });
-  const reply = useStream();
 
-  const previews = useMemo(() => images.map((f) => URL.createObjectURL(f)), [images]);
-  useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
+  // Every event belongs to the newest turn: only one request streams at a time.
+  const onEvent = useCallback((e: StreamEvent) => {
+    if (e.type === "session") {
+      setSessionId(e.session_id as string);
+      return;
+    }
+    setTurns((ts) => {
+      const last = { ...ts[ts.length - 1] };
+      if (e.type === "step") last.steps = [...last.steps, e as Step];
+      else if (e.type === "message") last.message = e.text as string;
+      else if (e.type === "trace") last.trace = e as TraceInfo;
+      else if (e.type === "clarify" || e.type === "cart" || e.type === "no_cart") last.outcome = e as Outcome;
+      else return ts;
+      return [...ts.slice(0, -1), last];
+    });
+  }, []);
+  const reply = useStream(onEvent);
+
+  const send = (text: string) => {
+    if (!text.trim() || reply.isStreaming) return;
+    setTurns((ts) => [...ts, { id: ts.length, text, steps: [] }]);
+    setMessage("");
+    reply.start((signal) => api.chat(text, sessionId, signal));
+  };
 
   const services = health.data
-    ? (["anthropic", "supabase", "langfuse"] as const).map((k) => [k, health.data[k]] as const)
+    ? (["anthropic", "database", "langfuse"] as const).map((k) => [k, health.data[k]] as const)
     : [];
 
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-6 pt-12">
       <header className="flex flex-col gap-3">
-        <h1 className="text-3xl font-semibold tracking-tight">Vision Hack</h1>
+        <div className="flex items-baseline justify-between gap-4">
+          <h1 className="text-3xl font-semibold tracking-tight">Lenskart shopping agent</h1>
+          {sessionId && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={reply.isStreaming}
+              onClick={() => {
+                setSessionId(null);
+                setTurns([]);
+              }}
+            >
+              New session
+            </Button>
+          )}
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {health.isPending && <Spinner />}
           {health.isError && <Badge variant="destructive">API offline</Badge>}
@@ -50,98 +88,78 @@ export default function Home() {
         </div>
       </header>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Ask Claude</CardTitle>
-          <CardDescription>
-            Next.js → FastAPI → LangGraph → {health.data?.model ?? "Claude"}. Attach up to{" "}
-            {MAX_IMAGES} images.
-          </CardDescription>
-        </CardHeader>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (message.trim()) reply.start((signal) => api.chat(message, images, signal));
-          }}
-        >
-          <CardContent className="flex flex-col gap-3">
-            <Textarea
-              aria-label="Message"
-              placeholder="Say hello, or ask about an image..."
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-            />
-            {images.length > 0 && (
-              <ul className="flex flex-wrap gap-2" aria-label="Attached images">
-                {images.map((file, i) => (
-                  <li key={previews[i]} className="relative">
-                    {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
-                    <img
-                      src={previews[i]}
-                      alt={file.name}
-                      className="size-16 rounded-md border object-cover"
-                    />
-                    <button
-                      type="button"
-                      aria-label={`Remove ${file.name}`}
-                      onClick={() => setImages(images.filter((_, j) => j !== i))}
-                      className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-foreground text-xs text-background"
-                    >
-                      ×
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-          <CardFooter className="mt-4 gap-2">
-            <input
-              ref={fileInput}
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              multiple
-              hidden
-              onChange={(e) => {
-                setImages([...images, ...(e.target.files ?? [])].slice(0, MAX_IMAGES));
-                e.target.value = ""; // allow picking the same file again
-              }}
-            />
-            <Button
+      <section className="flex flex-1 flex-col gap-6" aria-label="Conversation" aria-live="polite">
+        {turns.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            Describe what you want in any language. For example:{" "}
+            <button
               type="button"
-              variant="outline"
-              disabled={images.length >= MAX_IMAGES}
-              onClick={() => fileInput.current?.click()}
+              className="text-left text-foreground underline underline-offset-4"
+              onClick={() => setMessage(EXAMPLE)}
             >
-              Add image
-            </Button>
-            {/* Distinct keys: if React reused one <button>, it would turn into
-                type="submit" mid-click and Stop would resubmit the form. */}
-            {reply.isStreaming ? (
-              <Button key="stop" type="button" variant="secondary" onClick={reply.stop}>
-                <Spinner />
-                Stop
-              </Button>
-            ) : (
-              <Button key="send" type="submit" disabled={!message.trim()}>
-                Send
-              </Button>
-            )}
-          </CardFooter>
-        </form>
-      </Card>
+              {EXAMPLE}
+            </button>
+          </p>
+        )}
+        {turns.map((t, i) => {
+          const streaming = reply.isStreaming && i === turns.length - 1;
+          return (
+            <div key={t.id} className="flex flex-col gap-3">
+              <p className="self-end rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">
+                {t.text}
+              </p>
+              <Card size="sm">
+                <CardContent className="flex flex-col gap-3">
+                  <Steps steps={t.steps} streaming={streaming} />
+                  {t.message && <p className="text-sm">{t.message}</p>}
+                  {t.outcome && <OutcomeView outcome={t.outcome} onRelax={setMessage} />}
+                  {i === turns.length - 1 && reply.error && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {reply.error}
+                    </p>
+                  )}
+                  {t.trace && <TurnFooter trace={t.trace} />}
+                </CardContent>
+              </Card>
+            </div>
+          );
+        })}
+      </section>
 
-      {reply.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {reply.error}
-        </p>
-      )}
-      {reply.text && (
-        <Card>
-          <CardContent aria-live="polite">
-            <Streamdown isAnimating={reply.isStreaming}>{reply.text}</Streamdown>
-          </CardContent>
-        </Card>
-      )}
+      <ReviewQueue />
+
+      <form
+        className="sticky bottom-0 flex gap-2 border-t bg-background py-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send(message);
+        }}
+      >
+        <Textarea
+          aria-label="Message"
+          placeholder={sessionId ? "Change anything, e.g. “nahi, brown chahiye”" : "What are you looking for?"}
+          className="min-h-10 flex-1"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              send(message);
+            }
+          }}
+        />
+        {/* Distinct keys: a reused <button> turning into type="submit" mid-click would resubmit. */}
+        {reply.isStreaming ? (
+          <Button key="stop" type="button" variant="secondary" onClick={reply.stop}>
+            <Spinner />
+            Stop
+          </Button>
+        ) : (
+          <Button key="send" type="submit" disabled={!message.trim()}>
+            Send
+          </Button>
+        )}
+      </form>
     </main>
   );
 }
