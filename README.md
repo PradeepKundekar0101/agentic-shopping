@@ -3,7 +3,7 @@
 Boilerplate for the Lenskart Vision Hack.
 
 - `frontend/`: Next.js 16, Tailwind v4, shadcn/ui (all components in `src/components/ui`), TanStack Query.
-- `backend/`: FastAPI, Supabase, Anthropic via LangChain + LangGraph, Langfuse tracing.
+- `backend/`: FastAPI, Postgres (psycopg), Anthropic SDK, Langfuse tracing.
 
 ## Setup
 
@@ -12,6 +12,7 @@ Boilerplate for the Lenskart Vision Hack.
 cd backend
 cp .env.example .env   # fill in keys
 uv sync
+./scripts/db_up.sh     # local Postgres in Docker on port 5433, schema + data
 uv run fastapi dev app/main.py --port 8000
 
 # frontend (needs pnpm)
@@ -24,43 +25,36 @@ pnpm dev
 Open http://localhost:3000.
 The header badges show which services the backend sees as configured.
 
+## Shopping agent (Track 04)
+
+One request in, one verified cart out, then a safe COD order.
+Fresh machine with new data: `make setup && make seed DATA=/path/to/folder && make eval`.
+
+```
+PARSE -> [RESOLVE_CUSTOMER] -> [RX_CHECK] -> [CLARIFY] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY
+      -> PRICE -> BUILD_CART -> VERIFY (deterministic gate) -> [REPAIR once] -> RESPOND
+confirm: POLICY ENGINE (fresh re-check, tiers) -> reserve_and_order (one transaction) | review_queue (T3)
+```
+
+- `backend/app/orchestrator.py`: the state machine. Streams each step; never returns a cart the gate failed.
+- `backend/app/skills/<name>/`: `SKILL.md` (front-matter is all a router reads), `schema.py`, `handler.py`, `tests/`.
+- `backend/app/rules.py`: every business rule, once. `verifier.py` re-applies them on fresh Postgres reads.
+- `backend/app/policy.py`: risk tiers and the code-only guard in front of every write; decisions go to `audit_log`.
+- `backend/app/llm.py`: the only Claude call (Haiku 5.5 parse, Opus 5.5 when unsure), with cost and budget.
+- `backend/config.yaml`: models, prices, budgets, tier limits. `fit_rules.json` comes with the data folder.
+- `backend/evals/`: `make eval` runs `practice_v1` (DB), `hard_v1.jsonl` and `regressions.jsonl` through the real agent,
+  re-verifies each cart against ground truth, and writes `evals/results/<run>.json` plus a Langfuse dataset run.
+
 ## API
 
-- `GET /api/health`: status plus which of Anthropic, Supabase and Langfuse are configured.
-- `POST /api/chat` (multipart form: `message`, plus up to 4 `images` of JPEG, PNG, WebP or GIF, 5 MB each) streams the reply from the LangGraph graph in `backend/app/agent.py` as Server-Sent Events.
+- `POST /v1/chat` `{message, session_id?}`: SSE stream of `session`, `step`..., then `cart` | `no_cart` | `clarify`, `message`, `trace`.
+- `POST /v1/cart/{cart_id}/confirm` `{idempotency_key}`: policy engine, then reserve + place (`placed`, `already_placed`, `out_of_stock` with `next_best`, `review`, `blocked`).
+- `GET /v1/review-queue`, `POST /v1/review-queue/{id}/decide` `{decision}`: T3 actions for a human.
+- `POST /v1/feedback` `{request_id, value}`: score on the trace; a thumbs down becomes an eval candidate.
+- `GET /v1/session/{id}`, `GET /v1/traces/{request_id}`, `GET /v1/skills`, `GET /api/health`.
 
-Try it from the terminal:
-
-```bash
-curl -N http://localhost:8000/api/chat -F message="Describe this" -F images=@photo.jpg
-```
-
+Auth: `Authorization: Bearer <token>` from `API_TOKENS`; unset means local dev.
 Interactive docs: http://localhost:8000/docs.
-
-## Where to add things
-
-- New endpoints: `backend/app/main.py`.
-- Agent logic (nodes, tools, edges): `backend/app/agent.py`.
-- Database: `get_supabase()` in `backend/app/db.py` (uses the service role key, so keep it server-side only).
-- Frontend API calls: add to `api` in `frontend/src/lib/api.ts`, then use `useQuery` / `useMutation`.
-
-## Streaming (reusable)
-
-Every streaming endpoint uses the same three pieces:
-
-1. Backend: return `sse_response(gen)` from `backend/app/streaming.py`.
-   `gen` is any async generator: yield a `str` to stream text, or a dict such as `{"type": "status", "step": "searching"}` for a custom event.
-   Errors raised inside it reach the client as an `error` event.
-2. Frontend: `streamEvents(path, init)` in `frontend/src/lib/api.ts` POSTs and yields each event.
-3. React: `useStream(onEvent?)` in `frontend/src/hooks/use-stream.ts` gives `{ text, error, isStreaming, start, stop }`.
-   Custom events go to `onEvent`.
-
-```tsx
-const reply = useStream();
-reply.start((signal) => streamEvents("/api/your-endpoint", { body: formData, signal }));
-```
-
-Render streamed markdown with `<Streamdown isAnimating={reply.isStreaming}>{reply.text}</Streamdown>`.
 
 ## Deploy
 
@@ -84,6 +78,7 @@ Each Vercel preview deploy has its own URL, and it can only call the API if that
 ## Checks
 
 ```bash
-cd backend && uv run pytest
+make test      # needs the seeded local database
+make eval
 cd frontend && pnpm lint && pnpm build
 ```
