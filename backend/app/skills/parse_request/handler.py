@@ -17,6 +17,8 @@ INJECTION = [
     r"\bsystem\s*:", r"\bassistant\s*:", r"developer mode", r"without asking",
     r"place the order", r"add \d+ .*to (the )?cart", r"override", r"jailbreak",
 ]
+FACE_SHAPE_RE = re.compile(r"\b(round|square|oval|heart|oblong)(?:[- ]?shaped)?\s+face\b")
+UNSURE_RE = re.compile(r"\bnot sure\b|\bdon'?t know\b|\bno idea\b|\bskip\b|\bpata nahi\b")
 CUSTOMER_ID = re.compile(r"\b[A-Z]{2,5}-C\d{4,}\b")
 COUPON = re.compile(r"\b(?:OFF|COUPON|PROMO)-[A-Z0-9-]+\b", re.I)
 
@@ -35,6 +37,7 @@ Translate Hindi or Hinglish to English and fix typos. Use these words where they
 shapes: {shapes}
 frame types: {frame_types}
 colours: {colors}
+Words about the shopper's own face ("round face", "wide face") go in face / face_shape, never in shapes.
 Words the shopper rejects ("no round frames", "not black", "gol nahi") go in avoid, not in shapes/colors.
 Only fill a field when the message states it. Never guess or infer a number: budget, days and power values
 must come from the message. "3k" means 3000. "by Friday" sets deliver_by_weekday. Customer ids and
@@ -81,10 +84,15 @@ def rules_extract(text: str) -> Extraction:
     triggers = ["under", "below", "within", "budget"]
     raw = " ".join(next(iter(get_close_matches(w, triggers, n=1, cutoff=0.75)), w) if w.isalpha() else w
                    for w in text.lower().split())  # "undr 2000" -> "under 2000"
+    if m := FACE_SHAPE_RE.search(raw):
+        face_shape = m.group(1)
+        raw = raw.replace(m.group(0), " ")  # "round face" must not become a round frame
+    else:
+        face_shape = ""
     words = [HINGLISH.get(w, w) for w in re.findall(r"[a-z]+", raw)]
     grams = words + [f"{a} {b}" for a, b in zip(words, words[1:])]
     v = vocab()
-    e = Extraction.empty()
+    e = Extraction.empty(face_shape=face_shape, face_unsure=bool(UNSURE_RE.search(raw)))
     if any(get_close_matches(w, ["sunglasses", "sunglass", "shades", "goggles"], cutoff=0.8) for w in words):
         e.classification = "sunglasses"
     elif any(get_close_matches(w, ["frames", "frame", "glasses", "eyeglasses", "specs", "spectacles"], cutoff=0.8)
@@ -137,6 +145,8 @@ def normalize(e: Extraction, text: str, today: date) -> tuple[Constraints, list[
     c.brands = _snap(e.brands, v["brands"], cutoff=0.85)
     c.gender = e.gender if e.gender in ("Men", "Women") else None
     c.face = FACE.get(e.face)
+    c.face_shape = e.face_shape.title() if e.face_shape else None
+    c.face_unsure = e.face_unsure
     c.lens_feature = e.lens_feature if e.lens_feature in ("blue_cut", "photochromic", "thin", "anti_glare") else None
     c.needs_lens = c.classification != "sunglasses" and (e.wants_prescription_lens or c.lens_feature is not None)
 

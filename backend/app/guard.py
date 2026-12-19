@@ -28,6 +28,8 @@ Answer:
   over the stated budget, a different city, or anything the shopper did not ask for.
 - escalate: you cannot tell, or the request itself asks for something off-policy (price changes, coupons
   that are not valid, refunds, skipping confirmation). A human will decide.
+Words about the shopper's own face ("wide face", "round face") describe their face, not the frame: a
+rectangle frame for a round face is not a contradiction.
 Mid-conversation changes count: the latest message wins on the field it changes ("nahi, brown chahiye").
 Give a one-sentence reason."""
 

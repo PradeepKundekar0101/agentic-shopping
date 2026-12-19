@@ -9,13 +9,13 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from app import guard, llm
+from app import auth, guard, llm
 from app.context import Ctx
 from app.db import connect
 from app.main import app
 from app.skills import invoke
 
-client = TestClient(app)
+client = TestClient(app, headers={"Authorization": f"Bearer {auth.issue('dev', 'dev@example.com')}"})
 
 
 def events(r) -> list[dict]:
@@ -195,3 +195,36 @@ def test_guard_sees_only_shopper_words_and_the_order(no_model, conn):
         action = guard.proposed_action(c, cart_id)
     assert msgs == ["black rectangle frames under 2000 delivered to Pune by Friday", "nahi, brown chahiye"]
     assert action["payment"] == "COD" and action["items"][0]["qty"] == 1 and "reasons" not in str(action)
+
+
+def ask(text: str, session_id: str | None = None) -> list[dict]:
+    r = client.post("/v1/chat", json={"message": text, "session_id": session_id, "ask_face": True})
+    return events(r)
+
+
+def test_chat_ui_asks_about_the_face_before_recommending(no_model, conn):
+    evs = ask("brown frames")
+    sid = evs[0]["session_id"]
+    q1 = next(e for e in evs if e["type"] == "clarify")
+    assert "face" in q1["question"] and "Wide face" in q1["choices"]
+    q2 = next(e for e in ask("Wide face", sid) if e["type"] == "clarify")
+    assert "Round face" in q2["choices"]
+    evs = ask("Round face", sid)
+    cart = next(e for e in evs if e["type"] == "cart")
+    sizes = {o["line"]["frame_size"] for o in cart["options"]}
+    assert sizes <= {"Medium", "Wide", "Extra Wide"}, sizes  # the wide face set the size window
+    assert all(o["line"]["frame_color"] == "Brown" for o in cart["options"])  # "round face" is not a round frame
+    msg = next(e for e in evs if e["type"] == "message")["text"]
+    assert "suit a round face" in msg
+
+
+def test_not_sure_skips_the_face_questions(no_model, conn):
+    sid = ask("brown frames")[0]["session_id"]
+    assert any(e["type"] == "cart" for e in ask("Not sure, skip", sid))
+
+
+def test_product_details(conn):
+    pid = conn.execute("SELECT product_id FROM catalog LIMIT 1").fetchone()["product_id"]
+    r = client.get(f"/v1/products/{pid}")
+    assert r.status_code == 200 and r.json()["product_id"] == pid and "frame_material" in r.json()
+    assert client.get("/v1/products/nope").status_code == 404

@@ -7,6 +7,7 @@ load_dotenv()
 # Tests never write traces to the shared Langfuse project.
 for _k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
     os.environ.pop(_k, None)
+os.environ.setdefault("JWT_SECRET", "test-secret-" + "x" * 32)
 
 VOCAB = {
     "shapes": ["Aviator", "Cat Eye", "Clubmaster", "Geometric", "Oval", "Rectangle", "Round", "Square"],

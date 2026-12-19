@@ -18,9 +18,9 @@ load_dotenv()  # before app imports so SDKs see env vars
 from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
-from pydantic import BaseModel, Field  # noqa: E402
+from pydantic import BaseModel, EmailStr, Field  # noqa: E402
 
-from app import graph, guard, policy, search_index, tracing  # noqa: E402
+from app import auth, graph, guard, policy, search_index, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
 from app.db import connect  # noqa: E402
@@ -51,7 +51,7 @@ app.add_middleware(
 
 # ---------------------------------------------------------------- auth + rate limit
 def _tokens() -> dict[str, str]:
-    # API_TOKENS="token1:user1,token2:user2". Unset means local dev: every caller is user "dev".
+    # API_TOKENS="token1:user1,token2:user2": service callers (scripts, load tests). Shoppers log in for a JWT.
     pairs = [p.split(":", 1) for p in os.getenv("API_TOKENS", "").split(",") if ":" in p]
     return {t.strip(): u.strip() for t, u in pairs}
 
@@ -60,22 +60,23 @@ _hits: dict[str, deque] = defaultdict(deque)
 RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MIN", "30"))
 
 
-def current_user(authorization: Annotated[str | None, Header()] = None) -> str:
-    tokens = _tokens()
-    if not tokens:
-        user = "dev"
-    else:
-        token = (authorization or "").removeprefix("Bearer ").strip()
-        if token not in tokens:
-            raise HTTPException(401, "Missing or invalid API token")
-        user = tokens[token]
+def _rate(key: str) -> None:
     # shortcut: in-memory per-process limiter, move to Redis when running more than one API instance
-    now, q = time.monotonic(), _hits[user]
+    now, q = time.monotonic(), _hits[key]
     while q and now - q[0] > 60:
         q.popleft()
     if len(q) >= RATE_LIMIT:
         raise HTTPException(429, "Too many requests, slow down")
     q.append(now)
+
+
+def current_user(authorization: Annotated[str | None, Header()] = None) -> str:
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    claims = auth.decode(token) if token else None
+    user = claims["sub"] if claims else _tokens().get(token) if token else None
+    if not user:
+        raise HTTPException(401, "Please log in")
+    _rate(user)
     return user
 
 
@@ -99,16 +100,53 @@ def skills():
     return manifest()
 
 
+# ---------------------------------------------------------------- accounts
+class Credentials(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=200)
+
+
+def _session_for(user_id: str, email: str) -> dict:
+    return {"token": auth.issue(user_id, email), "user": {"id": user_id, "email": email}}
+
+
+@app.post("/v1/auth/register")
+def register(body: Credentials):
+    email = body.email.lower()
+    _rate(f"register:{email}")
+    user_id = f"U-{uuid.uuid4().hex[:12]}"
+    with connect() as conn:
+        row = conn.execute("INSERT INTO users (user_id, email, password_hash) VALUES (%s, %s, %s) "
+                           "ON CONFLICT (email) DO NOTHING RETURNING user_id",
+                           (user_id, email, auth.hash_password(body.password))).fetchone()
+        conn.commit()
+    if not row:
+        raise HTTPException(409, "An account with this email already exists")
+    return _session_for(user_id, email)
+
+
+@app.post("/v1/auth/login")
+def login(body: Credentials):
+    email = body.email.lower()
+    _rate(f"login:{email}")
+    with connect() as conn:
+        row = conn.execute("SELECT user_id, password_hash FROM users WHERE email = %s", (email,)).fetchone()
+    if not row or not auth.check_password(body.password, row["password_hash"]):
+        raise HTTPException(401, "Wrong email or password")
+    return _session_for(row["user_id"], email)
+
+
 # ---------------------------------------------------------------- chat
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
     session_id: str | None = Field(None, max_length=64)
+    ask_face: bool = False  # the chat UI asks about the shopper's face before recommending
 
 
 @app.post("/v1/chat")
 def chat(body: ChatIn, user: User):
     """Streams the agent's steps, then a cart / no_cart / clarify event, as Server-Sent Events."""
-    turn = Turn(body.message, body.session_id, user)
+    turn = Turn(body.message, body.session_id, user, ask_face=body.ask_face)
     return sse_response(_in_one_thread(turn))
 
 
@@ -134,6 +172,18 @@ async def _in_one_thread(events) -> AsyncIterator[dict]:
         yield item
 
 
+@app.get("/v1/sessions")
+def sessions(user: User):
+    """The user's conversations, newest first, titled by their first message."""
+    with connect() as conn:
+        return conn.execute(
+            """SELECT s.session_id, first.text AS title, coalesce(last.at, s.created_at) AS updated_at
+               FROM sessions s
+               JOIN LATERAL (SELECT text FROM turns t WHERE t.session_id = s.session_id ORDER BY id LIMIT 1) first ON true
+               LEFT JOIN LATERAL (SELECT max(created_at) AS at FROM turns t WHERE t.session_id = s.session_id) last ON true
+               WHERE s.user_id = %s ORDER BY updated_at DESC LIMIT 200""", (user,)).fetchall()
+
+
 @app.get("/v1/session/{session_id}")
 def session(session_id: str, user: User):
     with connect() as conn:
@@ -143,6 +193,17 @@ def session(session_id: str, user: User):
         turns = conn.execute("SELECT request_id, text, outcome, result, latency_ms, cost_inr, created_at FROM turns "
                              "WHERE session_id = %s ORDER BY id", (session_id,)).fetchall()
     return {**s, "turns": turns}
+
+
+# ---------------------------------------------------------------- product details
+@app.get("/v1/products/{product_id}")
+def product(product_id: str, user: User):
+    """Everything the catalog knows about one frame, for the details drawer. Price and stock live on the cart."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM catalog WHERE product_id = %s", (product_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No such product")
+    return row
 
 
 # ---------------------------------------------------------------- confirm (HITL for T2)

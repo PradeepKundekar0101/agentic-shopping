@@ -31,6 +31,9 @@ class Extraction(BaseModel):
     brands: list[str]
     gender: Literal["Men", "Women", ""]
     face: Literal["wide", "balanced", "narrow", ""] = Field(description="only if the face is described")
+    face_shape: Literal["round", "square", "oval", "heart", "oblong", ""] = Field(
+        description="the shopper's own face shape ('I have a round face'), never a frame shape")
+    face_unsure: bool = Field(description="the shopper says they don't know their face size or shape, or to skip")
     lens_feature: Literal["blue_cut", "photochromic", "thin", "anti_glare", ""]
     wants_prescription_lens: bool = Field(description="asks for lenses, power, prescription or blue-cut")
     budget_inr: float = Field(description="maximum total in rupees if a number is stated, else 0")
@@ -47,7 +50,7 @@ class Extraction(BaseModel):
 
     @classmethod
     def empty(cls, **kw) -> "Extraction":
-        base = dict(classification="", shapes=[], colors=[], frame_types=[], brands=[], gender="", face="",
+        base = dict(classification="", shapes=[], colors=[], frame_types=[], brands=[], gender="", face="", face_shape="", face_unsure=False,
                     lens_feature="", wants_prescription_lens=False, budget_inr=0, city="", deliver_by_weekday="",
                     deliver_within_days=0, power=[], avoid=[], style_query="", ignored_instructions=[], confident=True, multi_intent=False)
         return cls(**{**base, **kw})

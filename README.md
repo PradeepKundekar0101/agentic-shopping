@@ -56,13 +56,20 @@ confirm: POLICY ENGINE (code) -> GUARD MODEL (independent) -> reserve_and_order 
 
 ## API
 
-- `POST /v1/chat` `{message, session_id?}`: SSE stream of `session`, `step`..., then `cart` | `no_cart` | `clarify`, `message`, `trace`.
+- `POST /v1/auth/register`, `POST /v1/auth/login` `{email, password}`: returns `{token, user}`; send the token as `Authorization: Bearer <token>`.
+- `GET /v1/sessions`: the user's conversations, newest first, titled by their first message.
+- `POST /v1/chat` `{message, session_id?, ask_face?}`: SSE stream of `session`, `step`..., then `cart` | `no_cart` | `clarify` (with answer `choices`), `message`, `trace`.
+  `ask_face: true` (the chat UI) asks for face width, then face shape, before recommending, unless a customer id gives the measurement or the shopper says "not sure".
+  Width sets the allowed frame sizes; shape ranks frame styles that suit it. The API default and the evals stay one-shot.
+- `GET /v1/products/{product_id}`: the full catalog record, for the details drawer.
 - `POST /v1/cart/{cart_id}/confirm` `{idempotency_key}`: policy engine, then reserve + place (`placed`, `already_placed`, `out_of_stock` with `next_best`, `review`, `blocked`).
 - `GET /v1/review-queue`, `POST /v1/review-queue/{id}/decide` `{decision}`: T3 actions for a human.
 - `POST /v1/feedback` `{request_id, value}`: score on the trace; a thumbs down becomes an eval candidate.
 - `GET /v1/session/{id}`, `GET /v1/traces/{request_id}`, `GET /v1/skills`, `GET /api/health`.
 
-Auth: `Authorization: Bearer <token>` from `API_TOKENS`; unset means local dev.
+Auth: every `/v1` route except register and login needs a JWT (HS256, 7 days, signed with `JWT_SECRET`).
+Passwords are stored as scrypt hashes in `users`.
+`API_TOKENS` adds optional service tokens for scripts.
 Interactive docs: http://localhost:8000/docs.
 
 ## Deploy
@@ -72,7 +79,7 @@ Interactive docs: http://localhost:8000/docs.
 1. Push this repo to GitHub.
 2. In App Platform, create an app from the repo and set **Source directory** to `backend`.
    It builds `backend/Dockerfile` and listens on port 8080.
-3. Add the variables from `backend/.env.example` as encrypted environment variables.
+3. Add the variables from `backend/.env.example` as encrypted environment variables, including a random `JWT_SECRET`.
    Set `CORS_ORIGINS` to the Vercel URL, for example `https://vision-hack.vercel.app` (comma-separate several).
 4. Set the health check path to `/api/health`.
 

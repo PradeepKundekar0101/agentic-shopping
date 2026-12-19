@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 Classification = Literal["eyeframe", "sunglasses"]
 Face = Literal["wide / short", "balanced", "long / narrow"]
+FaceShape = Literal["Round", "Square", "Oval", "Heart", "Oblong"]
 LensFeature = Literal["blue_cut", "photochromic", "thin", "anti_glare"]
 
 
@@ -36,6 +37,8 @@ class Constraints(BaseModel):
     brands: list[str] = []
     gender: Literal["Men", "Women"] | None = None
     face: Face | None = None
+    face_shape: FaceShape | None = None        # the shopper's face, not a frame shape; ranks, never filters
+    face_unsure: bool = False                  # "not sure": stop asking about the face
     needs_lens: bool = False
     lens_feature: LensFeature | None = None
     rx: Rx | None = None                       # only when the shopper typed their power

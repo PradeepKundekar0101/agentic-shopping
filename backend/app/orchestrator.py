@@ -18,14 +18,21 @@ from app import graph, search_index, tracing
 from app.context import BudgetExceeded, Ctx
 from app.db import connect
 from app.models import Constraints, Line, Rx
-from app.rules import days, words
+from app.rules import FACE_SHAPE_SUITS, days, words
 from app.skills import invoke
 from app.verifier import verify
 
 log = logging.getLogger(__name__)
 
-ATTRS = ("shapes", "colors", "frame_types", "brands", "gender", "max_total", "face", "customer_id", "rx",
-         "lens_feature", "city", "within_days")
+ATTRS = ("shapes", "colors", "frame_types", "brands", "gender", "max_total", "face", "face_shape", "customer_id",
+         "rx", "lens_feature", "city", "within_days")
+FACE_FIELDS = ("face", "face_shape", "face_unsure")  # about the shopper, not the request: kept across new requests
+
+FACE_QUESTION = ("Before I pick frames, how would you describe your face? This sets the frame width that will "
+                 "fit you.")
+FACE_OPTIONS = ["Wide face", "Balanced face", "Narrow face", "Not sure, skip"]
+FACE_SHAPE_QUESTION = "And its shape? I'll lean towards frame styles that suit it."
+FACE_SHAPE_OPTIONS = ["Round face", "Square face", "Oval face", "Heart face", "Oblong face", "Not sure, skip"]
 
 
 def _set_fields(c: Constraints) -> dict:
@@ -40,7 +47,8 @@ def merge(prev: Constraints | None, new: Constraints) -> tuple[Constraints, str]
         return new, "new"
     fields = _set_fields(new)
     if new.classification and len([k for k in fields if k in ATTRS]) >= 3:
-        return new, "new"
+        keep = {k: getattr(prev, k) for k in FACE_FIELDS if k not in fields}
+        return new.model_copy(update=keep), "new"
     update = {k: getattr(new, k) for k in fields} | {"requested_coupons": new.requested_coupons,
                                                      "injection_flags": new.injection_flags,
                                                      "unknown_city": new.unknown_city}
@@ -56,11 +64,12 @@ class Turn:
     """One request through the state machine. Iterate it for events; read .result afterwards."""
 
     def __init__(self, text: str, session_id: str | None, user_id: str, today: date | None = None,
-                 tags: list[str] | None = None):
+                 tags: list[str] | None = None, ask_face: bool = False):
         self.text, self.user_id, self.today = text, user_id, today or date.today()
         self.session_id = session_id or f"S-{uuid.uuid4().hex[:12]}"
         self.request_id = f"R-{uuid.uuid4().hex[:12]}"
         self.tags = tags or []
+        self.ask_face = ask_face  # chat UI: ask about the face before recommending; API and evals stay one-shot
         self.result: dict = {}
         self.changed: list[str] = []
 
@@ -149,7 +158,16 @@ class Turn:
             yield self._step("RESOLVE_CUSTOMER", t0, "ok",
                              f"face {customer.face_proportion}, PD {customer.pd_band}", {"top_brands": top_brands})
 
+        if self.ask_face and not customer and not c.face_unsure:
+            if not c.face:
+                return (yield from self._clarify(ctx, c, FACE_QUESTION, FACE_OPTIONS))
+            if not c.face_shape:
+                return (yield from self._clarify(ctx, c, FACE_SHAPE_QUESTION, FACE_SHAPE_OPTIONS))
+
         preferences = {f"brand:{b}": 1.0 for b in top_brands}
+        if c.face_shape and not c.shapes:  # a shape the shopper named beats what suits their face
+            for s in FACE_SHAPE_SUITS[c.face_shape]:
+                preferences[f"shape:{s}"] = preferences.get(f"shape:{s}", 0) + 1.0
         if self.memory_on:
             t0 = time.perf_counter()
             try:
@@ -276,9 +294,10 @@ class Turn:
                                           "relaxations": ["try again: options changed while checking"]})
 
     # ------------------------------------------------------------------ outcomes
-    def _clarify(self, ctx: Ctx, c: Constraints, question: str) -> Iterator[dict]:
-        self.result.update(outcome="clarify", message=question)
-        yield {"type": "clarify", "question": question}
+    def _clarify(self, ctx: Ctx, c: Constraints, question: str, choices: list[str] | None = None) -> Iterator[dict]:
+        # "choices", not "options": in a stored result, options are carts
+        self.result.update(outcome="clarify", message=question, choices=choices or [])
+        yield {"type": "clarify", "question": question, "choices": choices or []}
 
     def _no_cart(self, ctx: Ctx, c: Constraints, diagnosis: dict) -> Iterator[dict]:
         elim = diagnosis.get("eliminated", {})
@@ -316,6 +335,8 @@ class Turn:
                + (f" (offer {best.offer_id} -Rs {best.discount:g})" if best.offer_id else "")
                + (f", arrives in {days(best.eta_days)} to {c.city}" if c.city else "")
                + f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}. Confirm to place a COD order.")
+        if c.face_shape and not c.shapes:
+            msg += f" Leaning towards {words(FACE_SHAPE_SUITS[c.face_shape])} frames, which suit a {c.face_shape.lower()} face."
         if self.result.get("remembered"):
             msg += " Remembering you don't want " + words(x for v in self.result["remembered"].values() for x in v) + "."
         if c.injection_flags:

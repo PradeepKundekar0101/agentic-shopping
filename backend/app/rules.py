@@ -138,3 +138,13 @@ def match_problems(p: dict, c: Constraints, sizes: list[str]) -> list[str]:
     if sizes and p["frame_size"] not in sizes:
         out.append(f"size {p['frame_size']} not in {words(sizes)}")
     return out
+
+
+# Frame shapes that flatter each face shape (common optician guidance). Used to rank, never to filter.
+FACE_SHAPE_SUITS: dict[str, list[str]] = {
+    "Round": ["Rectangle", "Square", "Geometric", "Wayfarer"],
+    "Square": ["Round", "Oval", "Aviator", "Cat Eye"],
+    "Oval": ["Rectangle", "Square", "Aviator", "Wayfarer", "Geometric"],
+    "Heart": ["Aviator", "Round", "Oval", "Clubmaster"],
+    "Oblong": ["Square", "Round", "Aviator", "Wayfarer"],
+}

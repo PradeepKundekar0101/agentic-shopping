@@ -1,244 +1,395 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, ThumbsDown, ThumbsUp, TriangleAlert, X } from "lucide-react";
-import { useRef } from "react";
-import { Badge } from "@/components/ui/badge";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Check, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Fragment, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Spinner } from "@/components/ui/spinner";
 import {
-  api,
-  type CartOption,
-  type ConfirmResult,
-  type Line,
-  type Outcome,
-  type RuleResult,
-  type Step,
-  type TraceInfo,
-} from "@/lib/api";
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Spinner } from "@/components/ui/spinner";
+import { api, type CartOption, type ConfirmResult, type Line, type Outcome, type RuleResult } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const rs = (n: number) => `Rs ${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+export const rupees = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
-function Tick({ ok }: { ok: boolean }) {
-  return ok ? (
-    <Check aria-label="passed" className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-  ) : (
-    <X aria-label="failed" className="size-3.5 shrink-0 text-destructive" />
-  );
-}
+const RULE_LABELS: Record<string, string> = {
+  size: "fits your face",
+  budget: "in budget",
+  stock: "in stock",
+  eta: "arrives on time",
+  prescription: "suits your prescription",
+  offer: "offer applies",
+  match: "matches your request",
+};
 
-export function Steps({ steps, streaming }: { steps: Step[]; streaming: boolean }) {
-  if (!steps.length && !streaming) return null;
-  return (
-    <ol className="flex flex-col gap-1 border-l pl-3 text-xs" aria-label="Agent steps">
-      {steps.map((s, i) => (
-        <li key={i} className="flex items-baseline gap-2">
-          <span className="w-32 shrink-0 font-mono text-muted-foreground">{s.step}</span>
-          <Badge
-            variant={s.status === "ok" ? "secondary" : s.status === "fail" ? "destructive" : "outline"}
-          >
-            {s.status}
-          </Badge>
-          <span className="min-w-0 flex-1 text-foreground/80">{s.summary}</span>
-          <span className="shrink-0 tabular-nums text-muted-foreground">{s.ms} ms</span>
-        </li>
-      ))}
-      {streaming && (
-        <li className="flex items-center gap-2 text-muted-foreground">
-          <Spinner /> working…
-        </li>
-      )}
-    </ol>
-  );
-}
-
-function PriceBreakdown({ line }: { line: Line }) {
-  return (
-    <p className="text-sm tabular-nums text-muted-foreground">
-      Frame {rs(line.frame_price)}
-      {line.lens_id && <> + {line.lens_name ?? line.lens_id} {rs(line.lens_price)}</>}
-      {line.offer_id && (
-        <>
-          {" "}
-          − {line.offer_id} {rs(line.discount)}
-        </>
-      )}{" "}
-      = <span className="font-semibold text-foreground">{rs(line.total)}</span>
-    </p>
-  );
-}
-
-function ConfirmButton({ cartId }: { cartId: string }) {
-  const qc = useQueryClient();
+function useConfirm(cartId: string) {
   const key = useRef<string | null>(null); // one key per purchase intent, reused on retry
-  const confirm = useMutation({
+  return useMutation({
     mutationFn: () => {
       key.current ??= crypto.randomUUID();
       return api.confirm(cartId, key.current);
     },
-    onSuccess: (r) => {
-      if (r.status === "review") qc.invalidateQueries({ queryKey: ["review-queue"] });
-    },
   });
+}
+type Confirm = ReturnType<typeof useConfirm>;
+
+function ProductCard({ option, best }: { option: CartOption; best?: boolean }) {
+  const { line } = option;
+  const subtotal = line.frame_price + line.lens_price;
+  // Shared by the card and its drawer, so both show the same order and a second click cannot place another.
+  const confirm = useConfirm(option.cart_id);
+  return (
+    <article className="relative flex w-64 shrink-0 snap-start flex-col overflow-hidden rounded-[2px] border-[0.5px] border-lk-border bg-lk-card">
+      <Tags line={line} best={best} />
+      <div className="flex aspect-[2/1] items-center justify-center bg-lk-bg-muted">
+        {line.image_url && (
+          // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
+          <img src={line.image_url} alt={line.product_name} className="size-full object-contain" />
+        )}
+      </div>
+      <div className="flex flex-1 flex-col gap-1 p-3">
+        <h3 className="line-clamp-2 min-h-14 text-xl leading-7 font-normal text-lk-muted" title={line.product_name}>
+          {line.product_name}
+        </h3>
+        <p className="truncate text-xs text-lk-faint">
+          {[line.frame_shape, line.frame_color, line.frame_size && `${line.frame_size} size`]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+        <p className="mt-1 flex items-baseline gap-2">
+          <span className="text-xl leading-7 font-semibold text-lk-strong tabular-nums">{rupees(line.total)}</span>
+          {line.discount > 0 && (
+            <span className="text-xs font-medium text-lk-subtle line-through tabular-nums">{rupees(subtotal)}</span>
+          )}
+        </p>
+        <p className="text-xs text-lk-muted">
+          {line.lens_id ? `Includes ${line.lens_name ?? "lenses"}` : "Frame only"}
+          {line.eta_days != null && ` · ${arrives(line.eta_days)}`}
+        </p>
+        <div className="mt-auto flex flex-col gap-2 pt-3">
+          <ProductDetails option={option} best={best} confirm={confirm} />
+          <ConfirmButton confirm={confirm} />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+/** The checks this frame passed, in the shopper's words (the line's own reasons are written for engineers). */
+function whyPicked(line: Line): string[] {
+  const r = line.reasons ?? {};
+  return [
+    line.frame_size && r.size && !r.size.startsWith("no face") && `${line.frame_size} size, which fits your face`,
+    line.lens_id && `${line.lens_name ?? "The lenses"} lenses match your prescription`,
+    r.stock && "In stock and ready to ship",
+    r.eta && line.eta_days != null && !r.eta.startsWith("no city") && `Arrives in time (${arrives(line.eta_days)})`,
+    r.budget?.includes("<=") && "Within your budget",
+    line.offer_id && `Offer ${line.offer_id} saves you ${rupees(line.discount)}`,
+  ].filter((x): x is string => !!x);
+}
+
+const arrives = (days: number) => `arrives in ${days} day${days === 1 ? "" : "s"}`;
+
+function Tags({ line, best, inline }: { line: Line; best?: boolean; inline?: boolean }) {
+  return (
+    <div
+      className={cn(
+        "pointer-events-none flex items-start gap-2",
+        inline ? "shrink-0" : "absolute inset-x-2 top-2 z-10 justify-between",
+      )}
+    >
+      {line.offer_id ? (
+        <span className="rounded-[2px] bg-lk-green px-1.5 py-0.5 text-[11px] font-semibold text-white">
+          Save {rupees(line.discount)}
+        </span>
+      ) : (
+        <span />
+      )}
+      {best && (
+        <span className="rounded-[2px] bg-lk-orange px-1.5 py-0.5 text-[11px] font-semibold text-white">
+          Best match
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ProductDetails({ option, best, confirm }: { option: CartOption; best?: boolean; confirm: Confirm }) {
+  const { line } = option;
+  const [open, setOpen] = useState(false);
+  const product = useQuery({
+    queryKey: ["product", line.product_id],
+    queryFn: () => api.product(line.product_id),
+    enabled: open,
+    staleTime: Infinity, // catalog facts; price and stock come from the cart line
+  });
+  const p = product.data;
+  const mm = (n: number | null | undefined) => (n == null ? null : `${Number(n)} mm`);
+  const specs: [string, string | null | undefined][] = [
+    ["Brand", line.brand_name],
+    ["Model", p?.model_name],
+    ["Collection", p?.collection_group],
+    ["Shape", line.frame_shape],
+    ["Frame type", line.frame_type],
+    ["Colour", line.frame_color],
+    ["Size", line.frame_size],
+    ["Frame material", p?.frame_material],
+    ["Temple material", p?.temple_material],
+    ["Gender", p?.product_gender],
+    ["Frame width", mm(p?.catalog_frame_width_mm)],
+    ["Lens width", mm(p?.catalog_lens_width_mm)],
+    ["Bridge", mm(p?.catalog_bridge_mm)],
+    ["Temple length", mm(p?.catalog_temple_length_mm)],
+  ];
+  const reasons = whyPicked(line);
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger
+        render={
+          <button
+            type="button"
+            className="h-9 w-full rounded-md border border-lk-strong text-sm font-semibold text-lk-strong transition-colors hover:bg-lk-bg-muted"
+          />
+        }
+      >
+        View details
+      </SheetTrigger>
+      <SheetContent
+        // the close button floats over scrolling content: give it its own backdrop
+        className="w-full gap-0 border-l-[0.5px] border-lk-border p-0 sm:max-w-md [&_[data-slot=sheet-close]]:z-10 [&_[data-slot=sheet-close]]:rounded-full [&_[data-slot=sheet-close]]:bg-white/90 [&_[data-slot=sheet-close]]:shadow-lk"
+      >
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="flex aspect-[2/1] items-center justify-center bg-lk-bg-muted">
+            {line.image_url && (
+              // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
+              <img src={line.image_url} alt={line.product_name} className="size-full object-contain" />
+            )}
+          </div>
+          <SheetHeader className="gap-1 px-5 pt-5 pb-0">
+            <div className="flex items-center gap-2">
+              {line.brand_name && (
+                <span className="mr-auto text-xs font-medium tracking-wider text-lk-faint uppercase">
+                  {line.brand_name}
+                </span>
+              )}
+              <Tags line={line} best={best} inline />
+            </div>
+            <SheetTitle className="text-xl leading-7 font-semibold text-lk-strong">{line.product_name}</SheetTitle>
+            <SheetDescription className="flex items-baseline gap-2 pt-1">
+              <span className="text-xl leading-7 font-semibold text-lk-strong tabular-nums">{rupees(line.total)}</span>
+              {line.discount > 0 && (
+                <span className="text-xs font-medium text-lk-subtle line-through tabular-nums">
+                  {rupees(line.frame_price + line.lens_price)}
+                </span>
+              )}
+            </SheetDescription>
+          </SheetHeader>
+
+          <Section title="Price">
+            <dl className="flex flex-col gap-1.5 text-sm">
+              <Row label="Frame" value={rupees(line.frame_price)} />
+              {line.lens_id && <Row label={line.lens_name ?? "Lenses"} value={rupees(line.lens_price)} />}
+              {line.offer_id && (
+                <Row label={`Offer ${line.offer_id}`} value={`−${rupees(line.discount)}`} className="text-lk-green" />
+              )}
+              <Row label="You pay (cash on delivery)" value={rupees(line.total)} strong />
+            </dl>
+          </Section>
+
+          <Section title="Delivery">
+            <p className="text-sm text-lk-ink">
+              {line.eta_days != null ? arrives(line.eta_days).replace(/^a/, "A") : "Delivery date shown when you order"}
+            </p>
+          </Section>
+
+          {reasons.length > 0 && (
+            <Section title="Why we picked it">
+              <ul className="flex flex-col gap-1.5 text-sm text-lk-ink">
+                {reasons.map((why) => (
+                  <li key={why} className="flex items-start gap-2">
+                    <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-lk-green" />
+                    <span>{why}</span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          <Section title="Specifications">
+            {product.isError && <p className="text-sm text-lk-red">Could not load details: {product.error.message}</p>}
+            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+              {specs.map(([label, value]) =>
+                value ? (
+                  <Fragment key={label}>
+                    <dt className="text-lk-muted">{label}</dt>
+                    <dd className="text-lk-ink">{value}</dd>
+                  </Fragment>
+                ) : null,
+              )}
+            </dl>
+            {product.isPending && (
+              <p className="flex items-center gap-2 pt-2 text-xs text-lk-faint">
+                <Spinner /> Loading specifications
+              </p>
+            )}
+          </Section>
+
+          {p?.side_image_url && (
+            <Section title="Side view">
+              <div className="flex aspect-[2/1] items-center justify-center rounded-[2px] bg-lk-bg-muted">
+                {/* eslint-disable-next-line @next/next/no-img-element -- remote catalog image */}
+                <img
+                  src={p.side_image_url}
+                  alt={`${line.product_name}, side view`}
+                  className="size-full object-contain"
+                />
+              </div>
+            </Section>
+          )}
+        </div>
+        <SheetFooter className="border-t-[0.5px] border-lk-border bg-white px-5 py-4">
+          <ConfirmButton confirm={confirm} />
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2.5 border-t-[0.5px] border-lk-border px-5 py-4 first-of-type:mt-4">
+      <h4 className="text-xs font-medium tracking-wider text-lk-faint uppercase">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+function Row({
+  label,
+  value,
+  strong,
+  className,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex justify-between gap-4", strong && "border-t-[0.5px] border-lk-border pt-1.5", className)}>
+      <dt className={strong ? "font-semibold text-lk-strong" : "text-lk-muted"}>{label}</dt>
+      <dd className={cn("tabular-nums", strong ? "font-semibold text-lk-strong" : "text-lk-ink", className)}>
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+function ConfirmButton({ confirm }: { confirm: Confirm }) {
   const status = confirm.data?.status;
   const label =
     status === "placed" || status === "already_placed"
       ? "Order placed"
       : status === "review"
-        ? "Waiting for review"
+        ? "Sent for review"
         : "Place COD order";
   // Only a sold-out or blocked answer may be retried; a placed or reviewed order is final here.
   const final = label !== "Place COD order";
   return (
     <div className="flex flex-col gap-2">
       <Button
-        size="sm"
-        className="self-start"
+        className={cn(
+          "h-9 w-full rounded-md font-semibold",
+          final && "disabled:opacity-100",
+          final && (status === "review" ? "bg-lk-orange" : "bg-lk-green"),
+        )}
         disabled={confirm.isPending || final}
         onClick={() => confirm.mutate()}
       >
-        {confirm.isPending && <Spinner />}
+        {confirm.isPending ? <Spinner /> : final && <Check />}
         {label}
       </Button>
       {confirm.error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-xs text-lk-red">
           {confirm.error.message}
         </p>
       )}
-      {confirm.data && <ConfirmOutcome result={confirm.data} />}
+      {confirm.data && !final && <ConfirmNote result={confirm.data} />}
+      {confirm.data && final && <p className="text-xs text-lk-faint">{confirm.data.message}</p>}
     </div>
   );
 }
 
-function ConfirmOutcome({ result }: { result: ConfirmResult }) {
-  const placed = result.status === "placed" || result.status === "already_placed";
+function ConfirmNote({ result }: { result: ConfirmResult }) {
   return (
-    <div
-      role="status"
-      className={cn(
-        "flex flex-col gap-2 rounded-md border p-3 text-sm",
-        placed ? "border-emerald-600/40 bg-emerald-600/5" : "border-destructive/40 bg-destructive/5",
-      )}
-    >
+    <div role="status" className="flex flex-col gap-2 text-xs text-lk-red">
       <p>{result.message}</p>
-      {!placed && result.policy?.checks?.length > 0 && (
-        <ul className="flex flex-col gap-1 text-xs">
-          {result.policy.checks.map((c) => (
-            <li key={c.check} className="flex items-start gap-1.5">
-              <Tick ok={c.passed} />
-              <span className="font-medium">{c.check}</span>
-              <span className="text-muted-foreground">{c.detail}</span>
-            </li>
-          ))}
-        </ul>
-      )}
       {result.next_best && (
-        <div className="flex flex-col gap-2 border-t pt-2">
-          <p className="text-xs text-muted-foreground">Next best option:</p>
-          <OptionCard option={{ ...result.next_best, rank: 1 }} />
-        </div>
+        <>
+          <p className="text-lk-faint">Next best option:</p>
+          <ProductCard option={{ ...result.next_best, rank: 1 }} />
+        </>
       )}
     </div>
   );
 }
 
-function OptionCard({ option, rules }: { option: CartOption; rules?: RuleResult[] }) {
-  const { line } = option;
-  const chosen = !!rules;
+function Checked({ rules }: { rules: RuleResult[] }) {
+  const passed = rules
+    .filter((r) => r.passed && !(r.rule === "size" && r.detail.includes("face unknown")))
+    .map((r) => RULE_LABELS[r.rule] ?? r.rule);
+  if (!passed.length) return null;
   return (
-    <div className={cn("flex gap-3 rounded-lg border p-3", chosen && "border-primary/40")}>
-      {line.image_url && (
-        // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
-        <img
-          src={line.image_url}
-          alt={line.product_name}
-          className={cn("shrink-0 rounded-md bg-muted object-contain", chosen ? "h-24 w-40" : "h-14 w-24")}
-        />
-      )}
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <p className={cn("font-medium leading-snug", !chosen && "text-sm")}>{line.product_name}</p>
-        <p className="text-xs text-muted-foreground">
-          {[line.brand_name, line.frame_shape, line.frame_type, line.frame_color, line.frame_size]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-        <PriceBreakdown line={line} />
-        <p className="text-xs text-muted-foreground">
-          {line.eta_days != null ? `${line.eta_days} day delivery` : "Delivery date on confirm"} from{" "}
-          {line.warehouse_id}
-        </p>
-        {rules && (
-          <ul className="grid gap-1 text-xs sm:grid-cols-2">
-            {rules.map((r) => (
-              <li key={r.rule} className="flex items-start gap-1.5">
-                <Tick ok={r.passed} />
-                <span>
-                  <span className="font-medium capitalize">{r.rule}</span>{" "}
-                  <span className="text-muted-foreground">{r.detail}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <ConfirmButton cartId={option.cart_id} />
-      </div>
+    <p className="flex items-start gap-1.5 text-xs text-lk-muted">
+      <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-lk-green" />
+      <span>Checked before showing you: {passed.join(", ")}.</span>
+    </p>
+  );
+}
+
+/** Pill buttons that send their text as the next message. */
+export function QuickReplies({ replies, onPick }: { replies: string[]; onPick: (text: string) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {replies.map((r) => (
+        <button
+          key={r}
+          type="button"
+          onClick={() => onPick(r)}
+          className="rounded-full border-[0.5px] border-lk-indigo-border px-3 py-1.5 text-left text-sm text-lk-indigo transition-colors hover:bg-lk-indigo-soft focus-visible:ring-2 focus-visible:ring-lk-indigo-border focus-visible:outline-none"
+        >
+          {r}
+        </button>
+      ))}
     </div>
   );
 }
 
-export function OutcomeView({
-  outcome,
-  onRelax,
-}: {
-  outcome: Outcome;
-  onRelax: (text: string) => void;
-}) {
+export function OutcomeView({ outcome, onReply }: { outcome: Outcome; onReply: (text: string) => void }) {
   if (outcome.type === "clarify")
-    return (
-      <p className="rounded-md border border-dashed p-3 text-sm">
-        <span className="font-medium">Question: </span>
-        {outcome.question}
-      </p>
-    );
+    // the message already asks the question; offer its answers
+    return outcome.choices?.length ? <QuickReplies replies={outcome.choices} onPick={onReply} /> : null;
   if (outcome.type === "no_cart")
-    return (
-      <div className="flex flex-col gap-2 rounded-md border p-3 text-sm">
-        <p>{outcome.reason}</p>
-        {Object.keys(outcome.eliminated ?? {}).length > 0 && (
-          <p className="text-xs text-muted-foreground">
-            Removed by:{" "}
-            {Object.entries(outcome.eliminated)
-              .map(([rule, n]) => `${rule} ${n}`)
-              .join(", ")}
-          </p>
-        )}
-        {outcome.relaxations.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {outcome.relaxations.map((r) => (
-              <Button key={r} size="xs" variant="outline" onClick={() => onRelax(r)}>
-                {r}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  const [chosen, ...alternatives] = [...outcome.options].sort((a, b) => a.rank - b.rank);
+    return outcome.relaxations.length > 0 ? <QuickReplies replies={outcome.relaxations} onPick={onReply} /> : null;
+  const options = [...outcome.options].sort((a, b) => a.rank - b.rank);
   return (
     <div className="flex flex-col gap-3">
-      {chosen && <OptionCard option={chosen} rules={outcome.gate.rules} />}
-      {alternatives.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-medium text-muted-foreground">Alternatives</p>
-          {alternatives.map((o) => (
-            <OptionCard key={o.cart_id} option={o} />
-          ))}
-        </div>
-      )}
+      <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2" aria-label="Suggested frames">
+        {options.map((o, i) => (
+          <ProductCard key={o.cart_id} option={o} best={i === 0} />
+        ))}
+      </div>
+      <Checked rules={outcome.gate.rules} />
       {outcome.coupon_notes.length > 0 && (
-        <ul className="text-xs text-muted-foreground">
+        <ul className="text-xs text-lk-faint">
           {outcome.coupon_notes.map((n) => (
             <li key={n}>{n}</li>
           ))}
@@ -248,126 +399,31 @@ export function OutcomeView({
   );
 }
 
-export function TurnFooter({ trace }: { trace: TraceInfo }) {
-  const feedback = useMutation({ mutationFn: (v: 1 | -1) => api.feedback(trace.request_id, v) });
-  const models = [...new Set(trace.model_calls.map((m) => m.model))];
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t pt-2 text-xs text-muted-foreground">
-      <span className="tabular-nums">{trace.latency_ms} ms</span>
-      <span className="tabular-nums">Rs {trace.cost_inr.toFixed(4)}</span>
-      <span>{models.length ? models.join(", ") : "no model calls"}</span>
-      {trace.fallbacks.map((f) => (
-        <Badge key={f} variant="outline">
-          fallback: {f}
-        </Badge>
-      ))}
-      {trace.injection_flags.length > 0 && (
-        <Badge variant="destructive" title={trace.injection_flags.join("\n")}>
-          <TriangleAlert /> {trace.injection_flags.length} injected instruction
-          {trace.injection_flags.length > 1 ? "s" : ""} dropped
-        </Badge>
-      )}
-      {trace.trace_url && (
-        <a
-          href={trace.trace_url}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
-        >
-          Open trace <ExternalLink className="size-3" />
-        </a>
-      )}
-      <span className="ml-auto flex items-center gap-1">
-        {feedback.isSuccess ? (
-          <span>Thanks</span>
-        ) : (
-          <>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Good answer"
-              disabled={feedback.isPending}
-              onClick={() => feedback.mutate(1)}
-            >
-              <ThumbsUp />
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Bad answer"
-              disabled={feedback.isPending}
-              onClick={() => feedback.mutate(-1)}
-            >
-              <ThumbsDown />
-            </Button>
-          </>
-        )}
-      </span>
-    </div>
-  );
-}
-
-export function ReviewQueue() {
-  const qc = useQueryClient();
-  const queue = useQuery({ queryKey: ["review-queue"], queryFn: api.reviewQueue, refetchInterval: 15_000 });
-  const decide = useMutation({
-    mutationFn: ({ id, d }: { id: number; d: "approve" | "reject" }) => api.decide(id, d),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["review-queue"] }),
+export function Feedback({ requestId }: { requestId: string }) {
+  const feedback = useMutation({
+    mutationFn: (v: 1 | -1) => api.feedback(requestId, v),
   });
-  const pending = queue.data?.filter((i) => i.status === "pending") ?? [];
+  if (feedback.isSuccess) return <span className="text-xs text-lk-faint">Thanks for the feedback</span>;
   return (
-    <Card size="sm">
-      <CardHeader>
-        <CardTitle>Review queue {pending.length > 0 && <Badge>{pending.length}</Badge>}</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2 text-sm">
-        {queue.isPending && <Spinner />}
-        {queue.isError && <p className="text-destructive">{queue.error.message}</p>}
-        {queue.data && pending.length === 0 && (
-          <p className="text-muted-foreground">Nothing waiting for a human.</p>
-        )}
-        {pending.map((item) => (
-          <div key={item.id} className="flex flex-col gap-2 rounded-md border p-2">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Badge variant="outline">{item.tier}</Badge>
-              <span>#{item.id}</span>
-              <span>{new Date(item.created_at).toLocaleString()}</span>
-            </div>
-            <p>
-              <span className="font-medium">{item.action.action ?? "action"}</span>{" "}
-              <span className="text-muted-foreground">{item.action.cart_id}</span>
-            </p>
-            <ul className="flex flex-col gap-1 text-xs">
-              {item.reasons.map((r) => (
-                <li key={r.check} className="flex gap-1.5">
-                  <X className="mt-0.5 size-3 shrink-0 text-destructive" aria-label="failed" />
-                  <span>
-                    <span className="font-medium">{r.check.replace(/^rule:/, "")}</span>{" "}
-                    <span className="text-muted-foreground">{r.detail}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <div className="flex gap-2">
-              <Button
-                size="xs"
-                disabled={decide.isPending}
-                onClick={() => decide.mutate({ id: item.id, d: "approve" })}
-              >
-                Approve
-              </Button>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={decide.isPending}
-                onClick={() => decide.mutate({ id: item.id, d: "reject" })}
-              >
-                Reject
-              </Button>
-            </div>
-          </div>
-        ))}
-      </CardContent>
-    </Card>
+    <span className="flex items-center gap-0.5 text-lk-faint">
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label="Helpful"
+        disabled={feedback.isPending}
+        onClick={() => feedback.mutate(1)}
+      >
+        <ThumbsUp />
+      </Button>
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label="Not helpful"
+        disabled={feedback.isPending}
+        onClick={() => feedback.mutate(-1)}
+      >
+        <ThumbsDown />
+      </Button>
+    </span>
   );
 }
