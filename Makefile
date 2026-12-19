@@ -6,18 +6,22 @@
 DATA ?= data/generated
 DATA_ABS := $(abspath $(DATA))
 
-.PHONY: setup db seed eval eval-hard test api web dev promote
+.PHONY: setup db seed index eval eval-hard test api web
 
 setup:            ## install backend + frontend deps, start local Postgres
 	cd backend && uv sync
 	cd frontend && pnpm install
-	cd backend && docker compose up -d db
+	cd backend && docker compose up -d --wait
 
-db:               ## start local Postgres (port 5433)
-	cd backend && docker compose up -d db
+db:               ## start the local stack: Postgres :5433, Neo4j :7474/:7687, Qdrant :6333
+	cd backend && docker compose up -d --wait
 
-seed: db          ## create schema + load DATA into local Postgres (replaces existing data)
+seed: db          ## load DATA into Postgres (replaces existing data), then rebuild the graph and search index
 	cd backend && ./scripts/db_up.sh $(DATA_ABS)
+	$(MAKE) index DATA=$(DATA)
+
+index:            ## rebuild the Neo4j context graph and the Qdrant product index from Postgres
+	cd backend && FIT_RULES_PATH=$(DATA_ABS)/fit_rules.json uv run python -m app.index
 
 eval:             ## run every eval set through the real agent; prints pass rates, p50/p95, cost
 	cd backend && FIT_RULES_PATH=$(DATA_ABS)/fit_rules.json uv run python -m evals.run

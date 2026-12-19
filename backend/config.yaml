@@ -32,3 +32,15 @@ rx:
 
 guard:
   on_unavailable: escalate       # no guard answer never means allow: a human reviews instead
+
+search:                          # Qdrant hybrid: ranks candidates, never filters them
+  collection: products
+  dense_model: BAAI/bge-small-en-v1.5
+  dense_size: 384
+  sparse_model: Qdrant/bm25
+  timeout_s: 3
+
+graph:                           # Neo4j context graph; Postgres stays the source of truth for price/stock/ETA
+  timeout_s: 3
+  prefer_weight_chosen: 1.0      # bought / ordered in a session
+  prefer_weight_asked: 0.5       # asked for explicitly
