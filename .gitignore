@@ -4,3 +4,7 @@
 .venv/
 __pycache__/
 .pytest_cache/
+data/
+.env*
+!.env.example
+backend/evals/results/

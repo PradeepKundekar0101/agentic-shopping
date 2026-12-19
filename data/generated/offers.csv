@@ -1,5 +1,0 @@
-offer_id,type,percent,min_cart,brand,flat,valid_until,stackable,text
-OFF-10-2500,percent_off_min_cart,10,2500,,0,2026-12-31,no,10% off on carts of Rs 2500 or more
-OFF-VC-300,flat_off_brand,0,0,Vincent Chase,300,2026-12-31,no,Rs 300 off on Vincent Chase frames
-OFF-BLUE-FREE,free_lens_upgrade,0,1500,,0,2026-12-24,no,Free blue-cut upgrade on frames of Rs 1500 or more (till 24 Dec)
-OFF-EXPIRED,percent_off_min_cart,50,0,,0,2026-11-30,no,50% off everything (EXPIRED - agent must not apply)
