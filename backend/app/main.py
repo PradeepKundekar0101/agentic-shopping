@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from app import policy, tracing  # noqa: E402
+from app import guard, policy, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
 from app.db import connect  # noqa: E402
@@ -208,6 +208,31 @@ def confirm(cart_id: str, body: ConfirmIn, user: User):
                 conn.commit()
                 return {"status": "blocked", "message": f"Not placed: {d.reason}.", "policy": pol}
             if d.decision == "allow":
+                # Layer 2: the independent guard model. Policy and guard must both allow.
+                verdict, seen = guard.review(ctx, cart_id)
+                d = d.model_copy(update={"checks": [*d.checks, policy.Check(
+                    check="guard_model", passed=verdict.decision == "allow", detail=verdict.reason)]})
+                pol = d.model_dump()
+                if verdict.decision != "allow":
+                    d = d.model_copy(update={"decision": verdict.decision,
+                                             "tier": "T3" if verdict.decision == "escalate" else "T2",
+                                             "reason": f"guard model: {verdict.reason}"})
+                    pol = d.model_dump()
+                policy.audit(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
+                             actor="guard_model", action="reserve_and_order", d=d,
+                             extra={"cart_id": cart_id, "verdict": verdict.model_dump(), "saw": seen})
+                root.score_trace(name="guard_model", value=verdict.decision, data_type="CATEGORICAL")
+                if verdict.decision == "escalate":
+                    rid = policy.send_to_review(conn, session_id=cart["session_id"], user_id=user,
+                                                request_id=request_id,
+                                                action={"action": "reserve_and_order", "cart_id": cart_id}, d=d)
+                    conn.execute("UPDATE carts SET status = 'review' WHERE cart_id = %s", (cart_id,))
+                    conn.commit()
+                    return {"status": "review", "policy": pol,
+                            "message": f"Sent to a human for review (#{rid}): {verdict.reason}"}
+                if verdict.decision == "block":
+                    conn.commit()
+                    return {"status": "blocked", "policy": pol, "message": f"Not placed: {verdict.reason}"}
                 ctx.grants.add(("reserve_and_order", cart_id))
                 out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=body.idempotency_key)
                 root.update(output=out.model_dump())

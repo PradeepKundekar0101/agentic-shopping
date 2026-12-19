@@ -29,3 +29,6 @@ rx:
   sph_range: [-20.0, 20.0]
   cyl_range: [-6.0, 6.0]
   step: 0.25
+
+guard:
+  on_unavailable: escalate       # no guard answer never means allow: a human reviews instead

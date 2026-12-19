@@ -33,13 +33,15 @@ Fresh machine with new data: `make setup && make seed DATA=/path/to/folder && ma
 ```
 PARSE -> [RESOLVE_CUSTOMER] -> [RX_CHECK] -> [CLARIFY] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY
       -> PRICE -> BUILD_CART -> VERIFY (deterministic gate) -> [REPAIR once] -> RESPOND
-confirm: POLICY ENGINE (fresh re-check, tiers) -> reserve_and_order (one transaction) | review_queue (T3)
+confirm: POLICY ENGINE (code) -> GUARD MODEL (independent) -> reserve_and_order (one transaction) | review_queue (T3)
 ```
 
 - `backend/app/orchestrator.py`: the state machine. Streams each step; never returns a cart the gate failed.
 - `backend/app/skills/<name>/`: `SKILL.md` (front-matter is all a router reads), `schema.py`, `handler.py`, `tests/`.
 - `backend/app/rules.py`: every business rule, once. `verifier.py` re-applies them on fresh Postgres reads.
 - `backend/app/policy.py`: risk tiers and the code-only guard in front of every write; decisions go to `audit_log`.
+- `backend/app/guard.py`: the second write guard. A separate Haiku call that sees only the shopper's messages and the
+  exact order; `allow | block | escalate`. Both layers must allow; no answer means a human reviews it.
 - `backend/app/llm.py`: the only Claude call (Haiku 5.5 parse, Opus 5.5 when unsure), with cost and budget.
 - `backend/config.yaml`: models, prices, budgets, tier limits. `fit_rules.json` comes with the data folder.
 - `backend/evals/`: `make eval` runs `practice_v1` (DB), `hard_v1.jsonl` and `regressions.jsonl` through the real agent,

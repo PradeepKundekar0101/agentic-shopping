@@ -9,7 +9,7 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from app import llm
+from app import guard, llm
 from app.context import Ctx
 from app.db import connect
 from app.main import app
@@ -22,9 +22,20 @@ def events(r) -> list[dict]:
     return [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
 
 
+GUARD = {"decision": "allow"}
+
+
 @pytest.fixture
 def no_model(monkeypatch):
-    monkeypatch.setattr(llm, "parse", lambda *a, **k: None)
+    """Parser falls back to rules; the guard model answers GUARD["decision"] (None = unavailable)."""
+    GUARD["decision"] = "allow"
+
+    def fake(ctx, *, output, **_):
+        if output is guard.Verdict and GUARD["decision"]:
+            return guard.Verdict(decision=GUARD["decision"], reason=f"stub {GUARD['decision']}")
+        return None
+
+    monkeypatch.setattr(llm, "parse", fake)
 
 
 @pytest.fixture
@@ -151,3 +162,36 @@ def test_quantity_tamper_at_single_price_is_not_placed(no_model, conn, restore_s
     r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
     assert r["status"] != "placed", r["message"]
 
+
+def _cart_id(text="black rectangle frames under Rs 1000") -> str:
+    return next(e for e in chat(text) if e["type"] == "cart")["options"][0]["cart_id"]
+
+
+def test_guard_block_stops_the_order(no_model, conn, restore_stock):
+    cart_id = _cart_id()
+    GUARD["decision"] = "block"
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
+    assert r["status"] == "blocked" and "guard model" in r["policy"]["reason"]
+    assert [c for c in r["policy"]["checks"] if c["check"] == "guard_model" and not c["passed"]]
+    with connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM orders WHERE cart_id = %s", (cart_id,)).fetchone()["n"] == 0
+        assert c.execute("SELECT count(*) AS n FROM audit_log WHERE actor = 'guard_model' AND detail->>'cart_id' = %s",
+                         (cart_id,)).fetchone()["n"] == 1
+
+
+def test_guard_unavailable_goes_to_a_human(no_model, conn, restore_stock):
+    cart_id = _cart_id()
+    GUARD["decision"] = None  # model down / over budget / refused
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
+    assert r["status"] == "review" and r["policy"]["tier"] == "T3"
+
+
+def test_guard_sees_only_shopper_words_and_the_order(no_model, conn):
+    first = chat("black rectangle frames under 2000 delivered to Pune by Friday")
+    sid = first[0]["session_id"]
+    cart_id = next(e for e in chat("nahi, brown chahiye", sid) if e["type"] == "cart")["options"][0]["cart_id"]
+    with connect() as c:
+        msgs = guard.shopper_messages(c, cart_id)
+        action = guard.proposed_action(c, cart_id)
+    assert msgs == ["black rectangle frames under 2000 delivered to Pune by Friday", "nahi, brown chahiye"]
+    assert action["payment"] == "COD" and action["items"][0]["qty"] == 1 and "reasons" not in str(action)
