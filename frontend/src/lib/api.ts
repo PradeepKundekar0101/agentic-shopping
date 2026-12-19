@@ -82,6 +82,27 @@ export type Line = {
 export type CartOption = { cart_id: string; line: Line; rank: number };
 export type RuleResult = { rule: string; passed: boolean; detail: string };
 
+/** One tool call the agent made: a skill, or a query against Postgres, Neo4j, Qdrant or Claude. */
+export type ToolCall = {
+  kind: "skill" | "sql" | "graph" | "vector" | "llm" | "rules";
+  name: string;
+  status: "ok" | "fail";
+  ms: number;
+  calls: ToolCall[];
+  description?: string;
+  query?: string;
+  params?: string[];
+  rows?: number;
+  output?: string;
+  error?: string;
+  model?: string;
+  why?: string;
+  prompt?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_inr?: number;
+};
+
 export type Step = {
   type: "step";
   step: string;
@@ -89,6 +110,7 @@ export type Step = {
   summary: string;
   data: unknown;
   ms: number;
+  calls?: ToolCall[]; // turns stored before tool calls were recorded have none
 };
 
 export type Outcome =
@@ -185,7 +207,94 @@ export type StoredTurn = {
     eliminated?: Record<string, number>;
     error?: string;
     choices?: string[];
+    steps?: Step[];
+    latency_ms?: number;
   } | null;
+};
+
+/** A Langfuse trace of one agent turn, as listed by the backend. Cost is in USD, as Langfuse reports it. */
+export type TraceSummary = {
+  trace_id: string;
+  name: string;
+  session_id: string | null;
+  request_id: string | null;
+  start_time: string;
+  latency_ms: number | null;
+  level: string;
+  input: string | null;
+  outcome: string | null;
+  message: string | null;
+  cost_usd: number;
+  tokens: number;
+  model_calls: number;
+};
+
+export type Observation = {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  type: string;
+  start_time: string;
+  offset_ms: number | null;
+  latency_ms: number | null;
+  level: string;
+  status_message: string | null;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  input: string | null;
+  output: string | null;
+};
+
+export type TraceDetail = {
+  trace_id: string;
+  name: string;
+  session_id: string | null;
+  start_time: string;
+  latency_ms: number | null;
+  url: string | null;
+  scores: { name: string; value: number | string; data_type: string; comment: string | null }[];
+  observations: Observation[];
+};
+
+/** A catalog row in the shop grid. Price is the frame alone; lenses, offers and stock come with a cart. */
+export type CatalogProduct = {
+  product_id: string;
+  product_name: string;
+  brand_name: string | null;
+  classification: "eyeframe" | "sunglasses";
+  product_gender: string | null;
+  frame_shape: string | null;
+  frame_type: string | null;
+  frame_color: string | null;
+  frame_size: string | null;
+  image_url: string | null;
+  frame_price: number;
+};
+
+/** The conversation's current filters, as the agent parsed them (backend Constraints). */
+export type Filters = {
+  classification: "eyeframe" | "sunglasses" | null;
+  shapes: string[];
+  colors: string[];
+  frame_types: string[];
+  brands: string[];
+  gender: "Men" | "Women" | null;
+  face: string | null;
+  max_total: number | null;
+  avoid_shapes: string[];
+  avoid_colors: string[];
+  avoid_frame_types: string[];
+  style_query: string | null;
+};
+
+export type CatalogPage = {
+  total: number;
+  products: CatalogProduct[];
+  ranked_by: string | null;
+  sizes: string[];
+  constraints: Filters;
 };
 
 const json = (body: unknown): RequestInit => ({
@@ -211,6 +320,15 @@ export const api = {
     }),
   confirm: (cartId: string, idempotencyKey: string) =>
     request<ConfirmResult>(`/v1/cart/${encodeURIComponent(cartId)}/confirm`, json({ idempotency_key: idempotencyKey })),
+  catalog: (sessionId: string | null, offset: number) =>
+    request<CatalogPage>(
+      `/v1/catalog?limit=24&offset=${offset}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
+  traces: (sessionId: string | null) =>
+    request<{ traces: TraceSummary[] }>(
+      `/v1/observability/traces${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
+  trace: (traceId: string) => request<TraceDetail>(`/v1/observability/traces/${encodeURIComponent(traceId)}`),
   feedback: (requestId: string, value: 1 | -1) =>
     request<{ ok: boolean }>("/v1/feedback", json({ request_id: requestId, value })),
 };

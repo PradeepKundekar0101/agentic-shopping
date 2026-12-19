@@ -1,13 +1,14 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowLeft, ArrowUp, Square, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Feedback, OutcomeView, QuickReplies } from "@/components/shop";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { useShopState } from "@/components/shop-state";
 import { Spinner } from "@/components/ui/spinner";
+import { Thinking } from "@/components/thinking";
 import { useStream } from "@/hooks/use-stream";
 import { api, type Outcome, type Step, type StoredTurn, type StreamEvent, type TraceInfo } from "@/lib/api";
 
@@ -19,6 +20,8 @@ type Turn = {
   outcome?: Outcome;
   requestId?: string;
   failed?: boolean;
+  startedAt?: number; // for the live timer
+  latencyMs?: number;
 };
 
 const EXAMPLES = [
@@ -26,20 +29,6 @@ const EXAMPLES = [
   "Round metal frames in gold for women",
   "Mujhe office ke liye halke frames chahiye, budget 1500",
 ];
-
-// What the shopper sees while the agent works, keyed by the step that just finished.
-const STEP_LABELS: Record<string, string> = {
-  PARSE: "Understanding your request",
-  RESOLVE_CUSTOMER: "Looking up your account",
-  MEMORY: "Remembering your preferences",
-  RX_CHECK: "Checking your prescription",
-  SIZE_FIT: "Working out your frame size",
-  RETRIEVE: "Searching frames",
-  LENS_MATCH: "Matching lenses",
-  AVAILABILITY: "Checking stock and delivery",
-  PRICE: "Applying offers",
-  VERIFY: "Double-checking everything",
-};
 
 function fromStored(t: StoredTurn): Turn {
   const r = t.result ?? {};
@@ -70,7 +59,8 @@ function fromStored(t: StoredTurn): Turn {
   return {
     key: t.request_id,
     text: t.text,
-    steps: [],
+    steps: r.steps ?? [],
+    latencyMs: r.latency_ms,
     message: r.message,
     outcome,
     requestId: t.request_id,
@@ -78,7 +68,7 @@ function fromStored(t: StoredTurn): Turn {
   };
 }
 
-function idFromPath(pathname: string): string | null {
+export function idFromPath(pathname: string): string | null {
   return pathname.startsWith("/c/") ? decodeURIComponent(pathname.slice(3)) : null;
 }
 
@@ -127,7 +117,10 @@ export function Chat() {
         const last = { ...ts[ts.length - 1] };
         if (e.type === "step") last.steps = [...last.steps, e as Step];
         else if (e.type === "message") last.message = e.text as string;
-        else if (e.type === "trace") last.requestId = (e as TraceInfo).request_id;
+        else if (e.type === "trace") {
+          last.requestId = (e as TraceInfo).request_id;
+          last.latencyMs = (e as TraceInfo).latency_ms;
+        }
         else if (e.type === "clarify" || e.type === "cart" || e.type === "no_cart") last.outcome = e as Outcome;
         else return ts;
         return [...ts.slice(0, -1), last];
@@ -142,42 +135,61 @@ export function Chat() {
   const send = (raw: string) => {
     const text = raw.trim();
     if (!text || reply.isStreaming) return;
-    setTurns((ts) => [...ts, { key: crypto.randomUUID(), text, steps: [] }]);
+    setTurns((ts) => [...ts, { key: crypto.randomUUID(), text, steps: [], startedAt: Date.now() }]);
     setDraft("");
     void reply
       .start((signal) => api.chat(text, sessionId, signal))
-      .then(() => qc.invalidateQueries({ queryKey: ["sessions"] }));
+      .then(() => {
+        void qc.invalidateQueries({ queryKey: ["sessions"] });
+        void qc.invalidateQueries({ queryKey: ["catalog"] }); // the shop follows the new filters
+      });
   };
 
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions }); // shared with the sidebar
   const shown = [...(history.data?.turns.map(fromStored) ?? []), ...turns];
   const lastTurn = turns[turns.length - 1];
+  const { setPicks, setChatOpen, chatOpen } = useShopState(); // chatOpen: a hidden panel cannot scroll
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [shown.length, lastTurn?.steps.length, lastTurn?.outcome, lastTurn?.message]);
+  }, [shown.length, lastTurn?.steps.length, lastTurn?.outcome, lastTurn?.message, chatOpen]);
+
+  // The newest answer decides what is pinned in the shop: a cart pins its picks, anything else clears them.
+  const latest = [...shown].reverse().find((t) => t.outcome)?.outcome;
+  const picks = latest?.type === "cart" ? latest : null;
+  useEffect(() => setPicks(picks), [picks, setPicks]); // the provider ignores the same carts arriving again
 
   const empty = !sessionId && turns.length === 0;
   const title = sessions.data?.find((s) => s.session_id === sessionId)?.title ?? shown[0]?.text;
 
   return (
     <div className="flex h-svh min-h-0 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b-[0.5px] border-lk-border px-3">
-        <SidebarTrigger className="text-lk-text" />
-        {title && <span className="truncate text-sm font-medium text-lk-text">{title}</span>}
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b-[0.5px] border-lk-border px-4">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm font-semibold text-lk-ink">Assistant</span>
+          {title && <span className="truncate text-xs text-lk-muted">{title}</span>}
+        </div>
+        <button
+          type="button"
+          aria-label="Back to the shop"
+          onClick={() => setChatOpen(false)}
+          className="flex size-8 items-center justify-center rounded-md text-lk-muted hover:bg-lk-bg-muted lg:hidden"
+        >
+          <X className="size-4" />
+        </button>
       </header>
 
       {empty ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-6 px-4 pb-[12vh]">
-          <div className="flex max-w-xl flex-col items-center gap-2 text-center">
-            <h1 className="font-heading text-[36px] leading-[42px] font-semibold text-lk-strong">
-              Find your next pair
-            </h1>
-            <p className="text-sm text-balance text-lk-muted">
-              Describe the frames you want: shape, colour, budget, lenses and where to deliver. Any language works.
+        <div className="flex flex-1 flex-col justify-end gap-5 px-4 pb-4">
+          <div className="flex flex-col gap-1.5">
+            <h2 className="font-heading text-2xl font-semibold text-lk-strong">Find your next pair</h2>
+            <p className="text-sm text-lk-muted">
+              Describe the frames you want: shape, colour, budget, lenses and where to deliver. The shop narrows as
+              you talk. Any language works.
             </p>
           </div>
-          <div className="flex w-full max-w-2xl flex-col gap-6">
+          <QuickReplies replies={EXAMPLES} onPick={send} />
+          <div className="flex w-full flex-col">
             <Composer
               value={draft}
               onChange={setDraft}
@@ -186,13 +198,12 @@ export function Chat() {
               onStop={reply.stop}
               placeholder="What are you looking for?"
             />
-            <QuickReplies replies={EXAMPLES} onPick={send} />
           </div>
         </div>
       ) : (
         <>
           <div className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
+            <div className="flex w-full flex-col gap-6 px-4 py-6">
               {history.isPending && history.fetchStatus === "fetching" && (
                 <p className="flex items-center gap-2 text-xs text-lk-faint">
                   <Spinner /> Loading conversation
@@ -214,7 +225,7 @@ export function Chat() {
                     turn={t}
                     streaming={latest && reply.isStreaming}
                     error={latest ? reply.error : null}
-                    onReply={send}
+                    onReply={latest ? send : undefined}
                   />
                 );
               })}
@@ -222,7 +233,7 @@ export function Chat() {
             </div>
           </div>
           <div className="shrink-0 pb-4">
-            <div className="mx-auto w-full max-w-3xl px-4">
+            <div className="w-full px-4">
               <Composer
                 value={draft}
                 onChange={setDraft}
@@ -248,23 +259,17 @@ function TurnView({
   turn: Turn;
   streaming: boolean;
   error: string | null;
-  onReply: (text: string) => void;
+  onReply?: (text: string) => void; // only the newest turn offers replies: older questions are answered
 }) {
-  const lastStep = turn.steps[turn.steps.length - 1];
   return (
     <div className="flex flex-col gap-3">
       <p className="max-w-[85%] self-end rounded-xl bg-lk-indigo-soft px-3.5 py-2.5 text-sm whitespace-pre-wrap text-lk-ink">
         {turn.text}
       </p>
       <div className="flex flex-col gap-3">
-        {(streaming || turn.message || error || turn.failed) && (
+        <Thinking steps={turn.steps} streaming={streaming} startedAt={turn.startedAt} totalMs={turn.latencyMs} />
+        {(turn.message || error || turn.failed) && (
           <div className="max-w-[85%] self-start rounded-xl border-[0.5px] border-lk-border bg-white px-3.5 py-2.5 text-sm text-lk-ink">
-            {streaming && !turn.message && (
-              <span className="flex items-center gap-2 text-lk-muted">
-                <Spinner />
-                {lastStep ? `${STEP_LABELS[lastStep.step] ?? "Working"}…` : "Thinking…"}
-              </span>
-            )}
             {turn.message && <p className="whitespace-pre-wrap">{turn.message}</p>}
             {(error || turn.failed) && (
               <p role="alert" className="text-lk-red">
@@ -273,10 +278,31 @@ function TurnView({
             )}
           </div>
         )}
-        {turn.outcome && <OutcomeView outcome={turn.outcome} onReply={onReply} />}
+        {turn.outcome?.type === "cart" ? (
+          <PicksNote count={turn.outcome.options.length} />
+        ) : (
+          turn.outcome && onReply && <OutcomeView outcome={turn.outcome} onReply={onReply} />
+        )}
         {turn.requestId && !streaming && <Feedback requestId={turn.requestId} />}
       </div>
     </div>
+  );
+}
+
+function PicksNote({ count }: { count: number }) {
+  const { setChatOpen } = useShopState();
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setChatOpen(false);
+        document.getElementById("assistant-picks")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }}
+      className="flex items-center gap-1.5 self-start rounded-md text-xs font-medium text-lk-indigo underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-lk-indigo-border focus-visible:outline-none"
+    >
+      <ArrowLeft className="size-3.5" aria-hidden />
+      {count} verified pick{count === 1 ? "" : "s"} pinned at the top of the shop
+    </button>
   );
 }
 

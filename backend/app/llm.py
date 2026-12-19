@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from app import tracing
 from app.config import config
-from app.context import Ctx
+from app.context import Ctx, short
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -43,8 +43,9 @@ def parse(ctx: Ctx, *, name: str, role: str, why: str, system: str, user: str,
         ctx.fallbacks.append(f"{name}: budget_exceeded")
         return None
     t0 = time.perf_counter()
-    with tracing.span(name, as_type="generation", model=model, input={"system": system, "user": user},
-                      metadata={"why": why}) as gen:
+    with ctx.tool("llm", name, model=model, why=why, prompt=short(user, 600)) as rec, \
+            tracing.span(name, as_type="generation", model=model, input={"system": system, "user": user},
+                         metadata={"why": why}) as gen:
         try:
             # Extraction needs no reasoning: Haiku runs with thinking off (about 1 s); Opus 5.5 cannot turn
             # thinking off, so it runs adaptive at low effort.
@@ -57,6 +58,7 @@ def parse(ctx: Ctx, *, name: str, role: str, why: str, system: str, user: str,
             log.warning("%s failed: %s", name, e)
             ctx.fallbacks.append(f"{name}: api_error {type(e).__name__}")
             gen.update(level="ERROR", status_message=str(e))
+            rec.update(status="fail", error=short(f"{type(e).__name__}: {e}", 200))
             return None
         ms = int((time.perf_counter() - t0) * 1000)
         u = resp.usage
@@ -64,6 +66,8 @@ def parse(ctx: Ctx, *, name: str, role: str, why: str, system: str, user: str,
         ctx.cost_inr += inr
         ctx.model_calls.append({"name": name, "model": model, "why": why, "input_tokens": u.input_tokens,
                                 "output_tokens": u.output_tokens, "cost_inr": round(inr, 5), "ms": ms})
+        rec.update(input_tokens=u.input_tokens, output_tokens=u.output_tokens, cost_inr=round(inr, 5),
+                   output=short(resp.parsed_output.model_dump(mode="json") if resp.parsed_output else None, 600))
         price_usd = inr / config()["usd_to_inr"]
         gen.update(output=resp.parsed_output.model_dump(mode="json") if resp.parsed_output else None,
                    usage_details={"input": u.input_tokens, "output": u.output_tokens},

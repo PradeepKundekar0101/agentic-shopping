@@ -228,3 +228,74 @@ def test_product_details(conn):
     r = client.get(f"/v1/products/{pid}")
     assert r.status_code == 200 and r.json()["product_id"] == pid and "frame_material" in r.json()
     assert client.get("/v1/products/nope").status_code == 404
+
+
+def test_steps_show_the_tool_calls_behind_them(no_model, conn):
+    ev = chat("Black rectangle frames for men under 3000")
+    steps = {e["step"]: e for e in ev if e["type"] == "step"}
+    retrieve = steps["RETRIEVE"]["calls"]
+    skill = next(c for c in retrieve if c["kind"] == "skill")
+    assert skill["name"] == "search_catalog"
+    sql = [c for c in skill["calls"] if c["kind"] == "sql"]
+    assert sql and "FROM catalog" in sql[0]["query"] and sql[0]["rows"] >= 0
+    # each call is reported once, on the step it belongs to
+    assert not any(c["kind"] == "skill" and c["name"] == "search_catalog" for c in steps["PARSE"]["calls"])
+    # a reopened conversation shows the same thinking
+    sid = next(e["session_id"] for e in ev if e["type"] == "session")
+    stored = client.get(f"/v1/session/{sid}").json()["turns"][-1]["result"]["steps"]
+    assert [s["step"] for s in stored] == [e["step"] for e in ev if e["type"] == "step"]
+
+
+def test_traces_need_langfuse():
+    assert client.get("/v1/observability/traces").status_code == 503
+
+
+def test_trace_of_another_user_is_hidden(monkeypatch):
+    from app import tracing
+
+    monkeypatch.setattr(tracing, "enabled", lambda: True)
+    monkeypatch.setattr(tracing, "get_trace", lambda trace_id, user: {"trace_id": trace_id} if user == "owner" else None)
+    assert client.get("/v1/observability/traces/abc").status_code == 404
+
+
+@pytest.mark.parametrize("reply", __import__("app.orchestrator", fromlist=["START_OPTIONS"]).START_OPTIONS)
+def test_every_start_suggestion_is_a_complete_answer(no_model, conn, reply):
+    ev = chat("hi")
+    assert next(e for e in ev if e["type"] == "clarify")["choices"]  # the vague question offers suggestions
+    sid = next(e["session_id"] for e in ev if e["type"] == "session")
+    assert not [e for e in chat(reply, sid) if e["type"] == "clarify" and "Happy to help" in e["question"]]
+
+
+@pytest.mark.parametrize("city", __import__("app.orchestrator", fromlist=["CITY_OPTIONS"]).CITY_OPTIONS)
+def test_every_city_suggestion_sets_the_city(no_model, conn, city, monkeypatch):
+    # Only the model names cities we don't serve; stand in for it on this one turn.
+    import app.skills.parse_request.handler as h
+
+    real = h.normalize
+    def unknown_city(*a, **k):
+        c, notes = real(*a, **k)
+        return c.model_copy(update={"unknown_city": "Timbuktu"}), notes
+
+    monkeypatch.setattr(h, "normalize", unknown_city)
+    ev = chat("black frames")
+    monkeypatch.setattr(h, "normalize", real)
+    ask = next(e for e in ev if e["type"] == "clarify")
+    assert f"Deliver to {city}" in ask["choices"]
+    sid = next(e["session_id"] for e in ev if e["type"] == "session")
+    chat(f"Deliver to {city}", sid)
+    stored = client.get(f"/v1/session/{sid}").json()
+    assert stored["constraints"]["city"] == city
+
+
+def test_catalog_follows_the_conversation(no_model, conn):
+    everything = client.get("/v1/catalog?limit=5").json()
+    assert everything["total"] > 100 and len(everything["products"]) == 5
+    ev = chat("Black rectangle frames under 2000")
+    sid = next(e["session_id"] for e in ev if e["type"] == "session")
+    shown = client.get(f"/v1/catalog?session_id={sid}&limit=60").json()
+    assert 0 < shown["total"] < everything["total"]
+    assert all(p["frame_shape"] == "Rectangle" and "Black" in p["frame_color"] and p["frame_price"] <= 2000
+               for p in shown["products"])
+    # someone else's conversation filters nothing and reveals nothing
+    other = TestClient(app, headers={"Authorization": f"Bearer {auth.issue('someone-else', 'x@example.com')}"})
+    assert other.get(f"/v1/catalog?session_id={sid}").json()["total"] == everything["total"]

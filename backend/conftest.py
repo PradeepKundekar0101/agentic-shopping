@@ -4,9 +4,10 @@ import pytest
 from dotenv import load_dotenv
 
 load_dotenv()
-# Tests never write traces to the shared Langfuse project.
+# Tests never write traces to the shared Langfuse project. Empty, not unset: app.main calls load_dotenv() again,
+# and that refills unset keys from .env.
 for _k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
-    os.environ.pop(_k, None)
+    os.environ[_k] = ""
 os.environ.setdefault("JWT_SECRET", "test-secret-" + "x" * 32)
 
 VOCAB = {
@@ -50,3 +51,13 @@ def no_shared_memory(request, monkeypatch):
     monkeypatch.setattr(g, "read_preferences", lambda key: {"prefers": {}, "avoids": {"shapes": [], "colors": [], "frame_types": []}})
     monkeypatch.setattr(g, "record_turn", lambda **_: None)
     monkeypatch.setattr(g, "record_choice", lambda **_: None)
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limit():
+    """Every test starts under the per-minute limit; the suite as a whole sends far more than 30 requests."""
+    import sys
+
+    yield
+    if "app.main" in sys.modules:
+        sys.modules["app.main"]._hits.clear()

@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # before app imports so SDKs see env vars
 
-from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
+from fastapi import Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pydantic import BaseModel, EmailStr, Field  # noqa: E402
@@ -407,3 +407,68 @@ def trace_link(request_id: str, user: User):
         raise HTTPException(404, "No such request")
     trace_id = (t["result"] or {}).get("trace_id")
     return {"request_id": request_id, "trace_id": trace_id, "trace_url": tracing.trace_url(trace_id)}
+
+
+# ---------------------------------------------------------------- traces dashboard (read from Langfuse)
+def _langfuse_on() -> None:
+    if not tracing.enabled():
+        raise HTTPException(503, "Tracing is off: set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY")
+
+
+@app.get("/v1/observability/traces")
+def observability_traces(user: User, session_id: str | None = None, limit: int = Query(25, ge=1, le=100)):
+    _langfuse_on()
+    try:
+        return {"traces": tracing.list_traces(user, session_id=session_id, limit=limit)}
+    except Exception as e:
+        log.warning("langfuse list failed: %s", e)
+        raise HTTPException(502, "Could not reach Langfuse") from e
+
+
+@app.get("/v1/observability/traces/{trace_id}")
+def observability_trace(trace_id: str, user: User):
+    _langfuse_on()
+    try:
+        trace = tracing.get_trace(trace_id, user)
+    except Exception as e:
+        log.warning("langfuse get failed: %s", e)
+        raise HTTPException(502, "Could not reach Langfuse") from e
+    if not trace:  # missing, still ingesting, or someone else's: the same answer for all three
+        raise HTTPException(404, "No such trace")
+    return trace
+
+
+# ---------------------------------------------------------------- catalog (the shop grid the chat filters)
+@app.get("/v1/catalog")
+def catalog(user: User, session_id: str | None = None, limit: int = Query(24, ge=1, le=60),
+            offset: int = Query(0, ge=0)):
+    """Products matching the conversation's current filters, the same SQL filters the agent searches with.
+    Style words rank (Qdrant hybrid), never filter. No session, or one not yet saved: the whole catalog."""
+    from app.skills.search_catalog.handler import COLUMNS, where
+    from app.skills.size_fit.handler import run as size_fit
+    from app.skills.size_fit.schema import Input as SizeIn
+
+    c = Constraints()
+    with connect() as conn:
+        if session_id:
+            row = conn.execute("SELECT constraints FROM sessions WHERE session_id = %s AND user_id = %s",
+                               (session_id, user)).fetchone()
+            if row and row["constraints"]:
+                c = Constraints.model_validate(row["constraints"])
+        # shortcut: sizes from the face words only; a known customer's measured face is applied by the agent
+        sizes = size_fit(SizeIn(face_text=c.face), None).sizes if c.face else []
+        w, args = where(c, sizes)
+        if c.max_total:
+            w, args = w + " AND lenskart_price <= %s", [*args, c.max_total]
+        rows = conn.execute(f"SELECT {COLUMNS} FROM catalog WHERE {w} ORDER BY lenskart_price, product_id",
+                            args).fetchall()
+    ranked_by = None
+    if c.style_query and rows:
+        try:
+            rank = search_index.rank(c.style_query)
+            rows.sort(key=lambda p: rank.get(p["product_id"], len(rank)))
+            ranked_by = c.style_query
+        except Exception as e:  # ranking is a nicety; the filtered list stands without it
+            log.warning("catalog ranking unavailable: %s", e)
+    return {"total": len(rows), "products": rows[offset:offset + limit], "ranked_by": ranked_by,
+            "sizes": sizes, "constraints": c.model_dump(mode="json")}

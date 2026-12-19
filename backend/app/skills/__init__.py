@@ -58,7 +58,8 @@ def invoke(name: str, ctx: Ctx, **kwargs) -> BaseModel:
     if ctx.skill_calls > config()["budgets"]["max_skill_calls"]:
         raise BudgetExceeded(f"skill call {ctx.skill_calls} ({name}) over budget")
     inp = skill.Input(**kwargs)
-    with tracing.span(f"skill:{name}", as_type="tool", input=inp.model_dump(mode="json")) as s:
+    with ctx.tool("skill", name, description=skill.meta["description"]), \
+            tracing.span(f"skill:{name}", as_type="tool", input=inp.model_dump(mode="json")) as s:
         t0 = time.perf_counter()
         out = skill.run(inp, ctx)
         ms = int((time.perf_counter() - t0) * 1000)

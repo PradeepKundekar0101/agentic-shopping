@@ -15,7 +15,7 @@ from datetime import date
 from psycopg.types.json import Jsonb
 
 from app import graph, search_index, tracing
-from app.context import BudgetExceeded, Ctx
+from app.context import BudgetExceeded, Ctx, short
 from app.db import connect
 from app.models import Constraints, Line, Rx
 from app.rules import FACE_SHAPE_SUITS, days, words
@@ -33,6 +33,9 @@ FACE_QUESTION = ("Before I pick frames, how would you describe your face? This s
 FACE_OPTIONS = ["Wide face", "Balanced face", "Narrow face", "Not sure, skip"]
 FACE_SHAPE_QUESTION = "And its shape? I'll lean towards frame styles that suit it."
 FACE_SHAPE_OPTIONS = ["Round face", "Square face", "Oval face", "Heart face", "Oblong face", "Not sure, skip"]
+# Answers the parser understands on their own, so a tap is a complete reply.
+START_OPTIONS = ["Eyeglasses under ₹2,000", "Sunglasses for men", "Black rectangle frames", "Round frames for women"]
+CITY_OPTIONS = ["Bengaluru", "Delhi", "Mumbai", "Pune", "Hyderabad", "Chennai"]
 
 
 def _set_fields(c: Constraints) -> dict:
@@ -75,7 +78,7 @@ class Turn:
 
     def _step(self, name: str, t0: float, status: str, summary: str, data: dict | None = None) -> dict:
         ev = {"type": "step", "step": name, "status": status, "summary": summary, "data": data or {},
-              "ms": int((time.perf_counter() - t0) * 1000)}
+              "ms": int((time.perf_counter() - t0) * 1000), "calls": self.ctx.take_calls()}
         self.steps.append(ev)
         return ev
 
@@ -88,6 +91,7 @@ class Turn:
                                                 input={"text": self.text}) as root:
             ctx = Ctx(conn=conn, today=self.today, request_id=self.request_id, session_id=self.session_id,
                       user_id=self.user_id)
+            self.ctx = ctx
             trace_id = tracing.current_trace_id()
             try:
                 yield from self._run(ctx)
@@ -141,10 +145,10 @@ class Turn:
 
         if c.unknown_city and not c.city:
             return (yield from self._clarify(ctx, c, f"We don't deliver to {c.unknown_city} yet. Which city should "
-                                                     "it go to? (for example Pune, Delhi, Bengaluru)"))
+                                                     "it go to?", [f"Deliver to {x}" for x in CITY_OPTIONS]))
         if _vague(c):
             return (yield from self._clarify(ctx, c, "Happy to help. Frames or sunglasses, and any shape, colour "
-                                                     "or budget in mind?"))
+                                                     "or budget in mind?", START_OPTIONS))
 
         customer, top_brands = None, []
         if c.customer_id:
@@ -171,10 +175,13 @@ class Turn:
         if self.memory_on:
             t0 = time.perf_counter()
             try:
-                with tracing.span("graph_read_preferences", as_type="retriever",
-                                  input={"customer": self.customer_key(c)}) as gs:
+                with ctx.tool("graph", "neo4j", query=graph.PREFERENCES_QUERY.strip(),
+                              params=[self.customer_key(c)]) as rec, \
+                        tracing.span("graph_read_preferences", as_type="retriever",
+                                     input={"customer": self.customer_key(c)}) as gs:
                     mem = graph.read_preferences(self.customer_key(c))
                     gs.update(output=mem)
+                    rec["output"] = short(mem, 600)
                 remembered = {}
                 for field in ("shapes", "colors", "frame_types"):
                     asked_now = set(getattr(c, field))  # what the shopper asks for now beats what they said before
@@ -221,11 +228,14 @@ class Turn:
         how_ranked = ""
         if c.style_query and found.candidates:
             try:
-                with tracing.span("qdrant_hybrid", as_type="retriever", input={"query": c.style_query}) as qs:
+                with ctx.tool("vector", "qdrant", query=c.style_query,
+                              params=["hybrid: BM25 sparse + dense, fused with RRF"]) as rec, \
+                        tracing.span("qdrant_hybrid", as_type="retriever", input={"query": c.style_query}) as qs:
                     ranks = search_index.rank(c.style_query)
                     ids = {p["product_id"] for p in found.candidates}
                     relevance = {pid: r for pid, r in ranks.items() if pid in ids}
                     qs.update(output={"top": sorted(relevance, key=relevance.get)[:5]})
+                    rec.update(rows=len(ranks), output=short({"top_matches": sorted(relevance, key=relevance.get)[:5]}))
                 how_ranked = f"; ranked by \"{c.style_query}\" (hybrid BM25 + dense)"
             except Exception as e:
                 ctx.fallbacks.append(f"qdrant: {type(e).__name__}, SQL order")
@@ -276,7 +286,8 @@ class Turn:
                 return (yield from self._no_cart(ctx, c, bc.diagnosis))
 
             t0 = time.perf_counter()
-            with tracing.span("verify_gate", as_type="evaluator",
+            with ctx.tool("rules", "verify_gate", description="Re-checks every rule against live data"), \
+                    tracing.span("verify_gate", as_type="evaluator",
                               input={"products": [l.product_id for l in bc.lines]}) as vs:
                 gates = [(line, verify(ctx.conn, c, sizes, rx, line, self.today)) for line in bc.lines]
                 vs.update(output={l.product_id: {"passed": g.passed, "failed": g.failed} for l, g in gates})
@@ -385,7 +396,7 @@ class Turn:
                 """INSERT INTO turns (session_id, user_id, request_id, text, constraints, outcome, result, latency_ms,
                                       cost_inr) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (self.session_id, self.user_id, self.request_id, self.text, Jsonb(self.result.get("constraints")),
-                 self.result.get("outcome"), Jsonb({k: v for k, v in self.result.items() if k != "steps"}, dumps=_dumps),
+                 self.result.get("outcome"), Jsonb(self.result, dumps=_dumps),
                  latency, cost))
             conn.commit()
         except Exception:  # persistence must not hide the answer the shopper already saw

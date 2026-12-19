@@ -18,6 +18,8 @@ import {
   SidebarMenuSkeleton,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { idFromPath } from "@/components/chat";
+import { TracesPanel } from "@/components/traces";
 import { api } from "@/lib/api";
 import { emailOf, setToken } from "@/lib/auth";
 
@@ -43,6 +45,16 @@ export function AppSidebar({ token }: { token: string }) {
         </Button>
       </SidebarHeader>
       <SidebarContent>
+        <SidebarGroup className="pb-0">
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <TracesPanel
+                sessionId={idFromPath(pathname)}
+                trigger={<SidebarMenuButton className="text-lk-text" />}
+              />
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroup>
         <SidebarGroup>
           <SidebarGroupLabel className="text-xs text-lk-faint">Conversations</SidebarGroupLabel>
           <SidebarMenu>

@@ -133,17 +133,20 @@ def load(conn: psycopg.Connection) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------- session memory
-def read_preferences(customer_key: str) -> dict:
-    """{"prefers": {"color:Black": 1.5, ...}, "avoids": {"shapes": [...], "colors": [...], "frame_types": [...]}}.
-    Purchases count as preferences too (brand, shape of what they bought)."""
-    rows = _read("""
+PREFERENCES_QUERY = """
         MATCH (c:Customer {id: $id})
         OPTIONAL MATCH (c)-[p:PREFERS]->(n)
         WITH c, collect(CASE WHEN n IS NULL THEN NULL ELSE {kind: labels(n)[0], name: n.name, w: p.weight} END) AS prefs
         OPTIONAL MATCH (c)-[:AVOIDS]->(a)
         WITH c, prefs, collect(CASE WHEN a IS NULL THEN NULL ELSE {kind: labels(a)[0], name: a.name} END) AS avoids
         OPTIONAL MATCH (c)-[:BOUGHT]->(:Product)-[:OF_BRAND|HAS_SHAPE]->(m)
-        RETURN prefs, avoids, collect({kind: labels(m)[0], name: m.name}) AS bought""", id=customer_key)
+        RETURN prefs, avoids, collect({kind: labels(m)[0], name: m.name}) AS bought"""
+
+
+def read_preferences(customer_key: str) -> dict:
+    """{"prefers": {"color:Black": 1.5, ...}, "avoids": {"shapes": [...], "colors": [...], "frame_types": [...]}}.
+    Purchases count as preferences too (brand, shape of what they bought)."""
+    rows = _read(PREFERENCES_QUERY, id=customer_key)
     if not rows:
         return {"prefers": {}, "avoids": {"shapes": [], "colors": [], "frame_types": []}}
     r = rows[0]
