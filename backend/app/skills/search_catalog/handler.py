@@ -24,6 +24,12 @@ def where(c: Constraints, sizes: list[str]) -> tuple[str, list]:
         sql.append("product_gender = ANY(%s)"); args.append([c.gender, "Unisex"])  # noqa: E702
     if sizes:
         sql.append("frame_size = ANY(%s)"); args.append(sizes)  # noqa: E702
+    if c.avoid_shapes:
+        sql.append("NOT (lower(coalesce(frame_shape, '')) = ANY(%s))"); args.append([s.lower() for s in c.avoid_shapes])  # noqa: E702
+    if c.avoid_colors:
+        sql.append("NOT (coalesce(frame_color, '') ILIKE ANY(%s))"); args.append([f"%{x}%" for x in c.avoid_colors])  # noqa: E702
+    if c.avoid_frame_types:
+        sql.append("NOT (coalesce(frame_type, '') = ANY(%s))"); args.append(c.avoid_frame_types)  # noqa: E702
     return " AND ".join(sql), args
 
 

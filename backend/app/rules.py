@@ -129,6 +129,12 @@ def match_problems(p: dict, c: Constraints, sizes: list[str]) -> list[str]:
         out.append(f"brand {p['brand_name']} not in {words(c.brands)}")
     if c.gender and p["product_gender"] not in (c.gender, "Unisex"):
         out.append(f"for {p['product_gender']}, asked {c.gender}")
+    if c.avoid_shapes and (p["frame_shape"] or "").lower() in {s.lower() for s in c.avoid_shapes}:
+        out.append(f"shape {p['frame_shape']} is one the shopper avoids")
+    if c.avoid_colors and any(x.lower() in (p["frame_color"] or "").lower() for x in c.avoid_colors):
+        out.append(f"colour {p['frame_color']} is one the shopper avoids")
+    if c.avoid_frame_types and p["frame_type"] in c.avoid_frame_types:
+        out.append(f"type {p['frame_type']} is one the shopper avoids")
     if sizes and p["frame_size"] not in sizes:
         out.append(f"size {p['frame_size']} not in {words(sizes)}")
     return out

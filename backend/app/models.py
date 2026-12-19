@@ -44,6 +44,10 @@ class Constraints(BaseModel):
     unknown_city: str | None = None            # named but not serviceable
     within_days: int | None = None
     deliver_by: date | None = None
+    avoid_shapes: list[str] = []               # "no round frames" (said now, or remembered from the graph)
+    avoid_colors: list[str] = []
+    avoid_frame_types: list[str] = []
+    style_query: str | None = None             # soft words ("nerdy", "pastel", a SKU): rank, never filter
     requested_coupons: list[str] = []          # codes the shopper typed; never applied on their word
     injection_flags: list[str] = []            # dropped instructions, logged
 

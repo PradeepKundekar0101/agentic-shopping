@@ -35,6 +35,7 @@ Translate Hindi or Hinglish to English and fix typos. Use these words where they
 shapes: {shapes}
 frame types: {frame_types}
 colours: {colors}
+Words the shopper rejects ("no round frames", "not black", "gol nahi") go in avoid, not in shapes/colors.
 Only fill a field when the message states it. Never guess or infer a number: budget, days and power values
 must come from the message. "3k" means 3000. "by Friday" sets deliver_by_weekday. Customer ids and
 coupon codes are read by code, so ignore them. Set confident=false if you had to guess."""
@@ -116,6 +117,7 @@ def rules_extract(text: str) -> Extraction:
         if len(w) >= 4 and (hit := get_close_matches(w, [c.lower() for c in v["cities"]], n=1, cutoff=0.85)):
             e.city = hit[0]
             break
+    e.avoid = re.findall(r"\b(?:no|not|without|avoid|nahi|mat)\s+([a-z]+(?:\s(?:eye|rim))?)", raw)
     if m := re.search(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", raw):
         e.deliver_by_weekday = m.group(1)
     if m := re.search(r"\b(?:in|within)\s+(\d{1,2})\s*(?:days?|din)\b|\b(\d{1,2})\s*din\b", raw):
@@ -137,6 +139,16 @@ def normalize(e: Extraction, text: str, today: date) -> tuple[Constraints, list[
     c.face = FACE.get(e.face)
     c.lens_feature = e.lens_feature if e.lens_feature in ("blue_cut", "photochromic", "thin", "anti_glare") else None
     c.needs_lens = c.classification != "sunglasses" and (e.wants_prescription_lens or c.lens_feature is not None)
+
+    if e.avoid:
+        c.avoid_shapes = _snap(e.avoid, v["shapes"])
+        c.avoid_colors = _colors([w for w in e.avoid if not _snap([w], v["shapes"] + v["frame_types"])])
+        c.avoid_frame_types = _snap(e.avoid, v["frame_types"])
+        # a word cannot be both wanted and avoided in one message; the avoid wins
+        c.shapes = [s for s in c.shapes if s not in c.avoid_shapes]
+        c.colors = [x for x in c.colors if x not in c.avoid_colors]
+        c.frame_types = [t for t in c.frame_types if t not in c.avoid_frame_types]
+    c.style_query = e.style_query.strip()[:200] or None
 
     if e.budget_inr:
         if e.budget_inr > 0 and _number_stated(e.budget_inr, text):
