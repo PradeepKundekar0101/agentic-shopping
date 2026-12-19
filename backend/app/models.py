@@ -69,6 +69,7 @@ class Line(BaseModel):
     lens_name: str | None = None
     lens_price: float = 0.0
     warehouse_id: str
+    qty: int = 1
     eta_days: int | None = None
     offer_id: str | None = None
     discount: float = 0.0

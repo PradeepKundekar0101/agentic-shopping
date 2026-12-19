@@ -66,11 +66,12 @@ def check_order(conn: psycopg.Connection, cart_id: str, user_id: str, idempotenc
     state = cart["constraints"]
     c = Constraints.model_validate(state["constraints"])
     rx = Rx.model_validate(state["rx"]) if state.get("rx") else None
+    add("city", (cart["city"] or None) == (c.city or None), f"delivers to {cart['city']}, asked {c.city}")
     failed_rules: set[str] = set()
     for it in items:
         line = Line(product_id=it["product_id"], product_name="", brand_name=None, frame_shape=None,
                     frame_type=None, frame_color=None, frame_size=None, frame_price=float(it["frame_price"]),
-                    lens_id=it["lens_id"], lens_price=float(it["lens_price"]), warehouse_id=it["warehouse_id"],
+                    lens_id=it["lens_id"], lens_price=float(it["lens_price"]), warehouse_id=it["warehouse_id"], qty=it["qty"],
                     eta_days=it["eta_days"], offer_id=cart["offer_id"], discount=float(cart["discount"]),
                     total=total)
         gate = verify(conn, c, state.get("sizes") or [], rx, line, today)
@@ -81,8 +82,8 @@ def check_order(conn: psycopg.Connection, cart_id: str, user_id: str, idempotenc
     failed = {k.check for k in checks if not k.passed}
     if failed & {"owner", "cart_open", "idempotency_key"}:
         return Decision(decision="block", tier="T2", reason="not allowed: " + ", ".join(sorted(failed)), checks=checks)
-    if failed & {"qty_limit", "order_value"} or failed_rules & OFF_POLICY_RULES:
-        why = sorted(failed & {"qty_limit", "order_value"} | {f"rule:{r}" for r in failed_rules & OFF_POLICY_RULES})
+    if failed & {"qty_limit", "order_value", "city"} or failed_rules & OFF_POLICY_RULES:
+        why = sorted(failed & {"qty_limit", "order_value", "city"} | {f"rule:{r}" for r in failed_rules & OFF_POLICY_RULES})
         return Decision(decision="escalate", tier="T3", reason="off-policy: " + ", ".join(why), checks=checks)
     if failed_rules:  # stock or ETA changed since the cart was built: honest "sold out", not a human
         return Decision(decision="block", tier="T2", reason="no longer available: " + ", ".join(sorted(failed_rules)),

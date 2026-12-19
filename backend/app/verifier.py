@@ -84,7 +84,7 @@ def verify(conn: psycopg.Connection, c: Constraints, sizes: list[str], rx: Rx | 
     else:
         add("offer", True, "no offer applied")
 
-    total = round(frame_price + lens_price - discount, 2)
+    total = round(line.qty * (frame_price + lens_price) - discount, 2)  # qty counts, or 2 frames cost 1
     price_ok = abs(total - line.total) < 0.01
     within = c.max_total is None or total <= c.max_total
     add("budget", price_ok and within,

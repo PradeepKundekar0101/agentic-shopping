@@ -140,3 +140,14 @@ def test_two_buyers_last_unit_exactly_one_wins(no_model, conn, restore_stock):
     with connect() as c:
         assert c.execute("SELECT qty FROM stock WHERE product_id = %s AND warehouse_id = %s",
                          (line["product_id"], line["warehouse_id"])).fetchone()["qty"] == 0
+
+
+def test_quantity_tamper_at_single_price_is_not_placed(no_model, conn, restore_stock):
+    cart = next(e for e in chat("black rectangle frames under Rs 1000") if e["type"] == "cart")
+    cart_id = cart["options"][0]["cart_id"]
+    with connect() as c:  # two frames for the price of one
+        c.execute("UPDATE cart_items SET qty = 2 WHERE cart_id = %s", (cart_id,))
+        c.commit()
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
+    assert r["status"] != "placed", r["message"]
+
