@@ -63,6 +63,35 @@ def test_asking_now_overrides_a_remembered_dislike(monkeypatch, user):
     assert t.result["outcome"] == "cart" and t.result["options"][0]["line"]["frame_shape"] == "Round"
 
 
+def _likes_and_avoids(user: str) -> tuple[set, set]:
+    rows = graph._read("MATCH (:Customer {id: $k})-[r:PREFERS|AVOIDS]->(n) RETURN type(r) AS t, n.name AS name",
+                       k=f"user:{user}")
+    return ({r["name"] for r in rows if r["t"] == "PREFERS"}, {r["name"] for r in rows if r["t"] == "AVOIDS"})
+
+
+def test_a_new_dislike_replaces_an_old_like(monkeypatch, user):
+    stub_parse(monkeypatch, classification="eyeframe", shapes=["round"], budget_inr=2000)
+    run("round frames under 2000", user)
+    assert "Round" in _likes_and_avoids(user)[0]
+
+    stub_parse(monkeypatch, classification="eyeframe", avoid=["round"], budget_inr=2000)
+    run("no round frames now, under 2000", user)  # a new session changes its mind
+    likes, avoids = _likes_and_avoids(user)
+    assert "Round" in avoids and "Round" not in likes
+    assert "shape:Round" not in graph.read_preferences(f"user:{user}")["prefers"]
+
+
+def test_ordering_a_frame_clears_dislikes_of_what_it_is(user):
+    pid, shape = (graph._read("MATCH (p:Product)-[:HAS_SHAPE]->(s:Shape) RETURN p.id AS p, s.name AS s LIMIT 1")[0][k]
+                  for k in ("p", "s"))
+    sid = f"S-{uuid.uuid4().hex[:12]}"
+    graph.record_turn(session_id=sid, customer_key=f"user:{user}", request_id="R-test", changed=[], shown=[],
+                      outcome="cart", constraints={"avoid_shapes": [shape]})
+    graph.record_choice(session_id=sid, customer_key=f"user:{user}", product_id=pid)
+    likes, avoids = _likes_and_avoids(user)
+    assert shape in likes and shape not in avoids
+
+
 def test_mid_checkout_change_supersedes_and_rejects_in_the_graph(monkeypatch, user):
     stub_parse(monkeypatch, classification="eyeframe", shapes=["rectangle"], colors=["black"], budget_inr=2000)
     first, _ = run("black rectangle frames under 2000", user)
@@ -90,3 +119,27 @@ def test_sku_finds_the_exact_model(conn):
     model = conn.execute("SELECT product_id, model_name FROM catalog WHERE model_name IS NOT NULL LIMIT 1").fetchone()
     # Colour variants share a model number, so the exact product is guaranteed top-3 (measured 79/80), not top-1.
     assert model["product_id"] in search_index.rank(model["model_name"], limit=3)
+
+
+def test_knowledge_graph_view_shows_only_this_shoppers_memory(monkeypatch, user):
+    from fastapi.testclient import TestClient
+
+    from app import auth
+    from app.main import app
+
+    stub_parse(monkeypatch, classification="eyeframe", colors=["black"], avoid=["round"], budget_inr=2000)
+    first, _ = run("black frames under 2000, no round", user)
+    stub_parse(monkeypatch, colors=["brown"])
+    run("nahi, brown chahiye", user, first.session_id)
+
+    mine = TestClient(app, headers={"Authorization": f"Bearer {auth.issue(user, 'x@example.com')}"})
+    g = mine.get("/v1/graph").json()
+    ids = {n["id"] for n in g["nodes"]}
+    kinds = {e["type"] for e in g["edges"]}
+    assert g["me"] == f"Customer:user:{user}" and g["me"] in ids and f"Session:{first.session_id}" in ids
+    assert {"FOR", "HAS_CONSTRAINT", "SHOWN", "AVOIDS", "PREFERS", "SUPERSEDED_BY"} <= kinds
+    assert all(e["source"] in ids and e["target"] in ids for e in g["edges"])
+    assert mine.get(f"/v1/graph?session_id={first.session_id}").json()["nodes"]
+
+    stranger = TestClient(app, headers={"Authorization": f"Bearer {auth.issue('someone-else', 'y@example.com')}"})
+    assert f"Session:{first.session_id}" not in {n["id"] for n in stranger.get("/v1/graph").json()["nodes"]}

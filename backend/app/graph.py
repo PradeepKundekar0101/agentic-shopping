@@ -198,6 +198,7 @@ def record_turn(*, session_id: str, customer_key: str, request_id: str, constrai
     dislikes = [("Color", x) for x in constraints.get("avoid_colors") or []] \
         + [("Shape", x) for x in constraints.get("avoid_shapes") or []] \
         + [("FrameType", x) for x in constraints.get("avoid_frame_types") or []]
+    dislikes = [d for d in dislikes if d not in likes]  # asked for now beats said no to
     _write("""
         MATCH (c:Customer {id: $cust})
         FOREACH (l IN $likes |
@@ -218,20 +219,78 @@ def record_turn(*, session_id: str, customer_key: str, request_id: str, constrai
         UNWIND $likes AS l
         MATCH (c)-[a:AVOIDS]->(n {name: l[1]}) WHERE l[0] IN labels(n)
         DELETE a""", cust=customer_key, sid=session_id, likes=likes, dislikes=dislikes, w=w)
+    if dislikes:  # the newest word wins: a dislike ends an old like of the same thing, as a like ends a dislike
+        _write("""MATCH (c:Customer {id: $cust}) UNWIND $dislikes AS d
+                  MATCH (c)-[p:PREFERS]->(n {name: d[1]}) WHERE d[0] IN labels(n)
+                  DELETE p""", cust=customer_key, dislikes=dislikes)
 
 
 def record_choice(*, session_id: str, customer_key: str, product_id: str) -> None:
-    """The shopper ordered it: CHOSE, and its brand/shape/colours become stronger preferences."""
+    """The shopper ordered it: CHOSE, and its brand/shape/colours become stronger preferences (no longer avoided)."""
     _write("""
         MATCH (p:Product {id: $pid})
         MERGE (s:Session {id: $sid}) MERGE (c:Customer {id: $cust}) MERGE (s)-[:FOR]->(c)
         MERGE (s)-[:CHOSE]->(p)
         WITH c, p
         MATCH (p)-[:OF_BRAND|HAS_SHAPE|HAS_COLOR]->(n)
-        MERGE (c)-[r:PREFERS]->(n) SET r.weight = coalesce(r.weight, 0) + $w, r.source_session = $sid""",
+        MERGE (c)-[r:PREFERS]->(n) SET r.weight = coalesce(r.weight, 0) + $w, r.source_session = $sid
+        WITH c, n
+        OPTIONAL MATCH (c)-[a:AVOIDS]->(n)
+        DELETE a""",
            pid=product_id, sid=session_id, cust=customer_key, w=config()["graph"]["prefer_weight_chosen"])
 
 
 def customer_key(customer_id: str | None, user_id: str) -> str:
     """A known customer id when the shopper gave one, else the API user (so memory works without an id)."""
     return customer_id or f"user:{user_id}"
+
+
+# ---------------------------------------------------------------- read for the UI
+_USER_GRAPH = [
+    # the shopper's sessions: what they asked for, and what they were shown, turned down and ordered
+    """MATCH (a:Session)-[r:FOR|HAS_CONSTRAINT|SHOWN|REJECTED|CHOSE]->(b) WHERE a.id IN $sids
+       RETURN labels(a)[0] AS al, properties(a) AS a, type(r) AS t, properties(r) AS rp,
+              labels(b)[0] AS bl, properties(b) AS b""",
+    # what memory knows about them across sessions
+    """MATCH (a:Customer)-[r:PREFERS|AVOIDS|HAS_FACE|HAS_RX|BOUGHT]->(b) WHERE a.id IN $cids
+       RETURN labels(a)[0] AS al, properties(a) AS a, type(r) AS t, properties(r) AS rp,
+              labels(b)[0] AS bl, properties(b) AS b""",
+    """MATCH (c:Customer)-[:HAS_FACE|HAS_RX]->(a)-[r:FITS|NEEDS]->(b) WHERE c.id IN $cids
+       RETURN labels(a)[0] AS al, properties(a) AS a, type(r) AS t, properties(r) AS rp,
+              labels(b)[0] AS bl, properties(b) AS b""",
+]
+_PRODUCT_ATTRS = """MATCH (a:Product)-[r:OF_BRAND|HAS_SHAPE|HAS_COLOR|OF_TYPE]->(b) WHERE a.id IN $pids
+       RETURN labels(a)[0] AS al, properties(a) AS a, type(r) AS t, properties(r) AS rp,
+              labels(b)[0] AS bl, properties(b) AS b"""
+
+
+def _plain(props: dict) -> dict:
+    return {k: v if isinstance(v, (str, int, float, bool, type(None), list)) else str(v) for k, v in props.items()}
+
+
+def user_graph(session_ids: list[str], me: str) -> dict:
+    """The part of the graph about one shopper: their sessions, memory, and the products and catalog facts those
+    touch. Nodes are keyed "<Label>:<id or name>"; a superseded constraint links to the value that replaced it."""
+    nodes: dict[str, dict] = {}
+    edges: dict[tuple, dict] = {}
+
+    def node(label: str, props: dict) -> str:
+        key = f"{label}:{props.get('id') or props.get('name')}"
+        nodes.setdefault(key, {"id": key, "kind": label, "props": _plain(props)})
+        return key
+
+    def add(rows: list[dict]) -> None:
+        for r in rows:
+            a, b = node(r["al"], r["a"]), node(r["bl"], r["b"])
+            edges.setdefault((a, r["t"], b), {"source": a, "target": b, "type": r["t"], "props": _plain(r["rp"])})
+
+    add(_read(_USER_GRAPH[0], sids=session_ids))
+    cids = sorted({me} | {n["props"]["id"] for n in nodes.values() if n["kind"] == "Customer"})
+    for q in _USER_GRAPH[1:]:
+        add(_read(q, cids=cids))
+    add(_read(_PRODUCT_ATTRS, pids=[n["props"]["id"] for n in nodes.values() if n["kind"] == "Product"]))
+    by_constraint = {n["props"]["id"]: k for k, n in nodes.items() if n["kind"] == "Constraint"}
+    for k, n in list(nodes.items()):
+        if n["kind"] == "Constraint" and (new := by_constraint.get(n["props"].get("superseded_by"))):
+            edges[(k, "SUPERSEDED_BY", new)] = {"source": k, "target": new, "type": "SUPERSEDED_BY", "props": {}}
+    return {"me": f"Customer:{me}", "nodes": list(nodes.values()), "edges": list(edges.values())}

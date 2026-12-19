@@ -299,6 +299,11 @@ export type CatalogPage = {
   options: { shapes: string[]; colors: string[]; frame_types: string[] };
 };
 
+/** The shopper's slice of the Neo4j context graph. Node ids are "<Label>:<id or name>". */
+export type GraphNode = { id: string; kind: string; props: Record<string, unknown> };
+export type GraphEdge = { source: string; target: string; type: string; props: Record<string, unknown> };
+export type KnowledgeGraph = { me: string; nodes: GraphNode[]; edges: GraphEdge[] };
+
 /** The filter bar's fields: the ones the assistant also fills from chat. */
 export type BarFilters = Pick<Filters, "classification" | "shapes" | "colors" | "frame_types" | "gender" | "max_total">;
 
@@ -335,6 +340,8 @@ export const api = {
       ...json(filters),
       method: "PUT",
     }),
+  graph: (sessionId: string | null) =>
+    request<KnowledgeGraph>(`/v1/graph${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`),
   traces: (sessionId: string | null) =>
     request<{ traces: TraceSummary[] }>(
       `/v1/observability/traces${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`,

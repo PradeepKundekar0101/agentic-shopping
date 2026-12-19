@@ -19,6 +19,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { idFromPath } from "@/components/chat";
+import { KnowledgeGraphPanel } from "@/components/knowledge-graph";
 import { TracesPanel } from "@/components/traces";
 import { api } from "@/lib/api";
 import { emailOf, setToken } from "@/lib/auth";
@@ -49,6 +50,12 @@ export function AppSidebar({ token }: { token: string }) {
           <SidebarMenu>
             <SidebarMenuItem>
               <TracesPanel
+                sessionId={idFromPath(pathname)}
+                trigger={<SidebarMenuButton className="text-lk-text" />}
+              />
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <KnowledgeGraphPanel
                 sessionId={idFromPath(pathname)}
                 trigger={<SidebarMenuButton className="text-lk-text" />}
               />

@@ -239,6 +239,19 @@ def filter_options() -> dict[str, list[str]]:
     return {"shapes": v["shapes"], "frame_types": v["frame_types"], "colors": sorted(colors)}
 
 
+@app.get("/v1/graph")
+def knowledge_graph(user: User, session_id: str | None = None):
+    """What the context graph knows about this shopper, for the Knowledge graph view. One conversation, or all."""
+    with connect() as conn:
+        rows = conn.execute("SELECT session_id FROM sessions WHERE user_id = %s AND (%s::text IS NULL OR session_id = %s) "
+                            "ORDER BY updated_at DESC LIMIT 50", (user, session_id, session_id)).fetchall()
+    try:
+        return graph.user_graph([r["session_id"] for r in rows], graph.customer_key(None, user))
+    except Exception as e:  # memory is optional everywhere else too; say so instead of a blank 500
+        log.warning("graph read failed: %s", e)
+        raise HTTPException(503, "The knowledge graph is unavailable right now") from e
+
+
 # ---------------------------------------------------------------- product details
 @app.get("/v1/products/{product_id}")
 def product(product_id: str, user: User):
