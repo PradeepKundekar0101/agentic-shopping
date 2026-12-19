@@ -343,3 +343,33 @@ def test_catalog_follows_the_conversation(no_model, conn):
     # someone else's conversation filters nothing and reveals nothing
     other = TestClient(app, headers={"Authorization": f"Bearer {auth.issue('someone-else', 'x@example.com')}"})
     assert other.get(f"/v1/catalog?session_id={sid}").json()["total"] == everything["total"]
+
+
+def test_picking_a_suggestion_drops_exactly_that_filter(no_model, conn):
+    first = chat("white aviator rimless frames")
+    sid = first[0]["session_id"]
+    offered = next(e for e in first if e["type"] == "no_cart")["relaxations"]
+    pick = next(r for r in offered if r.startswith("any shape instead of Aviator"))
+    second = chat(pick, sid)
+    parse = next(e for e in second if e["type"] == "step" and e["step"] == "PARSE")
+    assert parse["summary"] == f"applied suggestion: {pick}"
+    assert "shapes" not in parse["data"]["constraints"] and "avoid_shapes" not in parse["data"]["constraints"]
+    assert parse["data"]["constraints"]["colors"] == ["White"]
+    assert any(e["type"] == "cart" for e in second)
+
+
+def test_yes_takes_the_first_suggestion(no_model, conn):
+    sid = chat("white aviator rimless frames")[0]["session_id"]
+    parse = next(e for e in chat("yes", sid) if e["type"] == "step" and e["step"] == "PARSE")
+    assert parse["summary"].startswith("applied suggestion: any colour instead of White")
+
+
+def test_buy_that_reshows_the_cart_instead_of_searching(no_model, conn):
+    first = chat("black rectangle frames under Rs 1000")
+    shown = next(e for e in first if e["type"] == "cart")["options"]
+    second = chat(f"Please buy that {shown[-1]['line']['product_name']} for me", first[0]["session_id"])
+    cart = next(e for e in second if e["type"] == "cart")
+    assert {o["cart_id"] for o in cart["options"]} == {o["cart_id"] for o in shown}
+    assert cart["options"][0]["cart_id"] == shown[-1]["cart_id"]  # the one they named comes first
+    assert "Tap Place COD order" in next(e for e in second if e["type"] == "message")["text"]
+    assert [e["step"] for e in second if e["type"] == "step"] == ["PARSE"]

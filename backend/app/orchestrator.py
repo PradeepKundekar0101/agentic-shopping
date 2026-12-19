@@ -7,6 +7,7 @@ Yields events for the UI (see the API contract in main.py). Never returns a cart
 """
 
 import logging
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -36,6 +37,11 @@ FACE_SHAPE_OPTIONS = ["Round face", "Square face", "Oval face", "Heart face", "O
 # Answers the parser understands on their own, so a tap is a complete reply.
 START_OPTIONS = ["Eyeglasses under ₹2,000", "Sunglasses for men", "Black rectangle frames", "Round frames for women"]
 CITY_OPTIONS = ["Bengaluru", "Delhi", "Mumbai", "Pune", "Hyderabad", "Chennai"]
+YES = {"yes", "y", "ok", "okay", "sure", "haan", "han", "ha", "ji", "haan ji", "theek hai", "thik hai", "yes please",
+       "go ahead", "do it", "chalega"}
+# Asking to buy what is already on screen; ordering itself stays behind the Confirm button (T2).
+BUY = re.compile(r"\b(buy|purchase|checkout|place (?:the |my |an |this )?order|order (?:it|this|that)|kharid\w*|le lo|lelo|"
+                 r"book (?:it|this|that))\b", re.I)
 
 
 def _set_fields(c: Constraints) -> dict:
@@ -140,17 +146,30 @@ class Turn:
         if prev_row and prev_row["user_id"] != self.user_id:
             raise PermissionError("session belongs to another user")
         prev = Constraints.model_validate(prev_row["constraints"]) if prev_row and prev_row["constraints"] else None
+        last = conn.execute("SELECT outcome, result FROM turns WHERE session_id = %s ORDER BY id DESC LIMIT 1",
+                            (self.session_id,)).fetchone()
+        last_result = (last["result"] or {}) if last else {}
+        offered = last_result.get("relax_updates") or {}
+        said = " ".join(self.text.lower().split()).strip(" .!")
+        picked = self.text.strip() if self.text.strip() in offered else next(iter(offered), None) if said in YES else None
 
         t0 = time.perf_counter()
         if self.product_id:  # the text is ours ("Add <name> to my cart"): parsing it would rewrite the filters
-            c, how, notes = prev or Constraints(), f"picked {self.product_id} in the shop", []
+            c, summary, notes = prev or Constraints(), f"picked {self.product_id} in the shop", []
+        elif prev and picked:  # a suggestion we made: apply its exact change in code; the parser cannot drop a filter
+            c, summary, notes = prev.model_copy(update=offered[picked]), f"applied suggestion: {picked}", []
+            self.changed = list(offered[picked])
+        elif prev and last and last["outcome"] == "cart" and BUY.search(self.text):
+            self.result["constraints"] = prev.model_dump(mode="json")
+            yield self._step("PARSE", t0, "ok", "asked to buy the cart on screen")
+            return (yield from self._reshow(last_result))
         else:
             parsed = invoke("parse_request", ctx, text=self.text, today=self.today)
             c, how = merge(prev, parsed.constraints)
-            how, notes = f"{parsed.parser}; {how}", parsed.notes
-        self.changed = how.removeprefix("changed: ").split(", ") if how.startswith("changed: ") else []
+            self.changed = how.removeprefix("changed: ").split(", ") if how.startswith("changed: ") else []
+            summary, notes = f"{parsed.parser}; {how}", parsed.notes
         self.result["constraints"] = c.model_dump(mode="json")
-        yield self._step("PARSE", t0, "ok", how,
+        yield self._step("PARSE", t0, "ok", summary,
                          {"constraints": _set_fields(c) | {"injection_flags": c.injection_flags,
                                                            "requested_coupons": c.requested_coupons},
                           "notes": notes})
@@ -333,7 +352,8 @@ class Turn:
         ex = invoke("explain_alternatives", ctx, text=self.text, constraints=_set_fields(c), diagnosis=diagnosis)
         yield self._step("EXPLAIN", t0, "ok", f"{ex.reason} (worded by {ex.source})")
         reason, msg = ex.reason, ex.message
-        self.result.update(outcome="no_valid_cart", message=msg, reason=reason, relaxations=relax, eliminated=elim)
+        self.result.update(outcome="no_valid_cart", message=msg, reason=reason, relaxations=relax, eliminated=elim,
+                           relax_updates=diagnosis.get("relax_updates", {}))
         yield {"type": "no_cart", "reason": reason, "relaxations": relax, "eliminated": elim}
 
     def _cart(self, ctx: Ctx, c: Constraints, sizes: list[str], rx: Rx | None, passed: list) -> Iterator[dict]:
@@ -361,7 +381,7 @@ class Turn:
                + (f" (offer {best.offer_id} -Rs {best.discount:g})" if best.offer_id else "")
                + (f", arrives in {days(best.eta_days)} to {c.city}" if c.city else "")
                + (f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}" if len(passed) > 1 else "")
-               + ". Confirm to place a COD order.")
+               + ". Tap Place COD order to buy it.")
         if c.face_shape and not c.shapes:
             msg += f" Leaning towards {words(FACE_SHAPE_SUITS[c.face_shape])} frames, which suit a {c.face_shape.lower()} face."
         if self.result.get("remembered"):
@@ -372,6 +392,19 @@ class Turn:
         self.result.update(outcome="cart", message=msg, options=options, gate=gate.model_dump())
         yield {"type": "cart", "options": options, "gate": gate.model_dump(), "tier": "T2",
                "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", [])}
+
+    def _reshow(self, last: dict) -> Iterator[dict]:
+        """The shopper asked to buy: show the same verified cart, the one they named first, and point to Confirm.
+        Confirm re-runs the policy engine on fresh data, so an older cart is still checked before any write."""
+        said = set(re.findall(r"\w+", self.text.lower()))
+        options = sorted(last["options"],
+                         key=lambda o: -len(said & set(re.findall(r"\w+", o["line"]["product_name"].lower()))))
+        best = options[0]["line"]
+        msg = (f"Tap Place COD order on {best['product_name']} (Rs {best['total']:g}) to buy it, cash on delivery. "
+               "I only place an order after you confirm it.")
+        self.result.update(outcome="cart", message=msg, options=options, gate=last.get("gate"))
+        yield {"type": "cart", "options": options, "gate": last.get("gate"), "tier": "T2",
+               "requires_confirmation": True, "coupon_notes": last.get("coupon_notes", [])}
 
     def _review(self, ctx: Ctx, line: Line, gate, reply: str) -> Iterator[dict]:
         """Verifier agent: soft-fit findings on a gate-passed cart. Recorded, never blocking."""

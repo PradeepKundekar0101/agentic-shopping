@@ -8,8 +8,8 @@ from app.skills.search_catalog.handler import where
 from .schema import Input, Output
 
 
-def _relax_attributes(inp: Input, ctx: Ctx) -> list[str]:
-    """How many products come back if one attribute filter is dropped."""
+def _relax_attributes(inp: Input, ctx: Ctx) -> list[tuple[str, dict]]:
+    """How many products come back if one attribute filter is dropped, with the constraint change that does it."""
     c, out = inp.constraints, []
     for field, label in (("colors", "colour"), ("shapes", "shape"), ("frame_types", "frame type"),
                          ("brands", "brand"), ("gender", "gender"), ("sizes", "size")):
@@ -25,7 +25,8 @@ def _relax_attributes(inp: Input, ctx: Ctx) -> list[str]:
         if n > inp.total_matches:
             was = getattr(c, field) if field != "sizes" else inp.sizes
             was = ", ".join(was) if isinstance(was, list) else was
-            out.append(f"any {label} instead of {was} ({n} products)")
+            drop = {"face": None, "face_unsure": True} if field == "sizes" else {field: None if field == "gender" else []}
+            out.append((f"any {label} instead of {was} ({n} product{'' if n == 1 else 's'})", drop))
     return out
 
 
@@ -94,12 +95,15 @@ def run(inp: Input, ctx: Ctx) -> Output:
     relax = []
     if near_budget:
         best = min(near_budget)
-        relax.append(f"raise the budget to Rs {best:g} (+Rs {best - (c.max_total or 0):g})")
+        relax.append((f"raise the budget to Rs {best:g} (+Rs {best - (c.max_total or 0):g})", {"max_total": best}))
     if near_eta:
-        relax.append(f"allow {days(min(near_eta))} for delivery (+{days(min(near_eta) - (c.within_days or 0))})")
+        relax.append((f"allow {days(min(near_eta))} for delivery (+{days(min(near_eta) - (c.within_days or 0))})",
+                      {"within_days": min(near_eta), "deliver_by": None}))
     if inp.total_matches == 0 or not relax:
         relax += _relax_attributes(inp, ctx)
     if failed["prescription"] and c.needs_lens:
-        relax.append("no lens covers this power for these frames: " + "; ".join(inp.lens_reasons.values()))
+        relax.append(("no lens covers this power for these frames: " + "; ".join(inp.lens_reasons.values()), None))
+    # relax_updates: the exact constraint change behind each suggestion, applied in code when the shopper picks it
     return Output(status="no_valid_cart", diagnosis={
-        "matches": inp.total_matches, "eliminated": dict(failed), "relaxations": relax})
+        "matches": inp.total_matches, "eliminated": dict(failed), "relaxations": [t for t, _ in relax],
+        "relax_updates": {t: u for t, u in relax if u}})
