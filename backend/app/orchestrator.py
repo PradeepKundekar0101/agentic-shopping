@@ -39,6 +39,19 @@ START_OPTIONS = ["Eyeglasses under ₹2,000", "Sunglasses for men", "Black recta
 CITY_OPTIONS = ["Bengaluru", "Delhi", "Mumbai", "Pune", "Hyderabad", "Chennai"]
 YES = {"yes", "y", "ok", "okay", "sure", "haan", "han", "ha", "ji", "haan ji", "theek hai", "thik hai", "yes please",
        "go ahead", "do it", "chalega"}
+# The power question's answers, applied in code: "no power" must not loop back to the same question.
+RX_NONE, RX_FRAME_ONLY = "No power (zero-power lenses)", "Frame only, no lenses"
+RX_ANSWERS = {
+    RX_NONE: {"rx": {"right": {"sph": 0.0, "cyl": 0.0}, "left": {"sph": 0.0, "cyl": 0.0}, "source": "text"}},
+    RX_FRAME_ONLY: {"needs_lens": False, "lens_feature": None, "rx": None},
+}
+# Typed versions of those answers ("no power", "koi power nahi", "just the frame").
+RX_TYPED = [
+    (re.compile(r"\b((no|zero|without|nil|0)\s*(power|prescription|number|rx)|plano|power\s*(nahi|nahin|nhi|nai)|"
+                r"koi\s*power\s*(nahi|nahin|nhi|nai)|i\s*don'?t\s*(have|wear)\s*(any\s*)?(power|glasses))\b", re.I), RX_NONE),
+    (re.compile(r"\b(frame\s*only|only\s*(the\s*)?frames?|just\s*(the\s*)?frames?|no\s*lens(es)?|"
+                r"without\s*lens(es)?|lens\s*(nahi|nahin|nhi|nai))\b", re.I), RX_FRAME_ONLY),
+]
 # Asking to buy what is already on screen; ordering itself stays behind the Confirm button (T2).
 BUY = re.compile(r"\b(buy|purchase|checkout|place (?:the |my |an |this )?order|order (?:it|this|that)|kharid\w*|le lo|lelo|"
                  r"book (?:it|this|that))\b", re.I)
@@ -178,13 +191,17 @@ class Turn:
         last_result = (last["result"] or {}) if last else {}
         offered = last_result.get("relax_updates") or {}
         said = " ".join(self.text.lower().split()).strip(" .!")
-        picked = self.text.strip() if self.text.strip() in offered else next(iter(offered), None) if said in YES else None
+        picked = (self.text.strip() if self.text.strip() in offered
+                  else next((key for rx, key in RX_TYPED if key in offered and rx.search(self.text)), None)
+                  # a bare "yes" accepts the first fix after "nothing fits", never an answer to a question
+                  or (next(iter(offered), None) if said in YES and last and last["outcome"] == "no_valid_cart" else None))
 
         t0 = time.perf_counter()
         if self.product_id:  # the text is ours ("Add <name> to my cart"): parsing it would rewrite the filters
             c, summary, notes = prev or Constraints(), f"picked {self.product_id} in the shop", []
         elif prev and picked:  # a suggestion we made: apply its exact change in code; the parser cannot drop a filter
-            c, summary, notes = prev.model_copy(update=offered[picked]), f"applied suggestion: {picked}", []
+            c = Constraints.model_validate(prev.model_dump(mode="json") | offered[picked])  # rebuilds nested values
+            summary, notes = f"applied suggestion: {picked}", []
             self.changed = list(offered[picked])
         elif prev and last and last["outcome"] == "cart" and BUY.search(self.text):
             self.result["constraints"] = prev.model_dump(mode="json")
@@ -272,7 +289,9 @@ class Turn:
                              "prescription valid" if out.ok else "; ".join(out.issues),
                              {"rx": out.rx.model_dump() if out.rx else None})
             if not out.ok:
-                return (yield from self._clarify(ctx, c, out.question))
+                # missing power: offer the answers that do not need numbers; bad or conflicting values need typing
+                answers = RX_ANSWERS if out.issues == ["no prescription"] else None
+                return (yield from self._clarify(ctx, c, out.question, list(answers or []), updates=answers))
             rx = out.rx
 
         t0 = time.perf_counter()
@@ -367,9 +386,11 @@ class Turn:
                                           "relaxations": ["try again: options changed while checking"]})
 
     # ------------------------------------------------------------------ outcomes
-    def _clarify(self, ctx: Ctx, c: Constraints, question: str, choices: list[str] | None = None) -> Iterator[dict]:
+    def _clarify(self, ctx: Ctx, c: Constraints, question: str, choices: list[str] | None = None,
+                 updates: dict[str, dict] | None = None) -> Iterator[dict]:
+        """updates: what each choice changes, applied in code when the shopper picks it (see `picked`)."""
         # "choices", not "options": in a stored result, options are carts
-        self.result.update(outcome="clarify", message=question, choices=choices or [])
+        self.result.update(outcome="clarify", message=question, choices=choices or [], relax_updates=updates or {})
         yield {"type": "clarify", "question": question, "choices": choices or []}
 
     def _no_cart(self, ctx: Ctx, c: Constraints, diagnosis: dict) -> Iterator[dict]:

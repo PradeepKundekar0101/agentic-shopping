@@ -111,3 +111,40 @@ def test_buy_by_part_of_the_name_asks_the_ui_to_confirm_that_cart():
     assert cart["confirm_cart_id"] == target["cart_id"] and cart["options"][0]["cart_id"] == target["cart_id"]
     with connect() as c:  # asking opens a confirmation; only the shopper's tap places an order
         assert c.execute("SELECT count(*) AS n FROM orders WHERE cart_id = %s", (target["cart_id"],)).fetchone()["n"] == 0
+
+
+def _chat(message, sid=None):
+    r = client.post("/v1/chat", json={"message": message, "session_id": sid})
+    return [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+
+
+def _power_question():
+    first = _chat("black rectangle frames under Rs 2000 with blue-cut lenses")
+    q = next(e for e in first if e["type"] == "clarify")
+    assert "power" in q["question"].lower()
+    assert q["choices"] == ["No power (zero-power lenses)", "Frame only, no lenses"]  # answers to this question
+    return first[0]["session_id"]
+
+
+@pytest.mark.parametrize("answer", ["No power", "koi power nahi", "No power (zero-power lenses)"])
+def test_no_power_answers_the_power_question(answer):
+    sid = _power_question()
+    evs = _chat(answer, sid)
+    cart = next(e for e in evs if e["type"] in ("cart", "no_cart", "clarify"))
+    assert cart["type"] == "cart", cart  # not the same question again
+    assert all(o["line"]["lens_id"] for o in cart["options"])  # zero-power blue-cut lenses
+    rx = client.get(f"/v1/session/{sid}").json()["constraints"]["rx"]
+    assert rx["right"]["sph"] == 0 and rx["left"]["sph"] == 0
+
+
+def test_frame_only_drops_the_lenses():
+    sid = _power_question()
+    cart = next(e for e in _chat("Frame only, no lenses", sid) if e["type"] in ("cart", "no_cart", "clarify"))
+    assert cart["type"] == "cart", cart
+    assert not any(o["line"]["lens_id"] for o in cart["options"])
+
+
+def test_a_bare_yes_does_not_answer_the_power_question():
+    sid = _power_question()
+    q = next(e for e in _chat("yes", sid) if e["type"] in ("cart", "no_cart", "clarify"))
+    assert q["type"] == "clarify" and "power" in q["question"].lower()
