@@ -1,0 +1,6 @@
+.DS_Store
+.playwright-mcp/
+.env
+.venv/
+__pycache__/
+.pytest_cache/

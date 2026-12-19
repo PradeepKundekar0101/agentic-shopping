@@ -1,0 +1,7 @@
+lens_id,name,price,index,sph_min,sph_max,max_cyl,features
+LNS-BASIC,Anti-glare basic (1.50),0,1.5,-4.0,4.0,2.0,anti_glare
+LNS-BLUE,Blue-cut (1.56),500,1.56,-6.0,4.0,2.0,anti_glare|blue_cut
+LNS-THIN-BLUE,Thin blue-cut (1.61),1200,1.61,-8.0,6.0,4.0,anti_glare|blue_cut|thin
+LNS-ULTRA,Ultra-thin blue-cut (1.67),2000,1.67,-10.0,8.0,4.0,anti_glare|blue_cut|thin
+LNS-PHOTO,Photochromic (1.56),1500,1.56,-6.0,4.0,2.0,anti_glare|photochromic
+LNS-ZERO-BLUE,Zero-power blue-cut,400,1.56,0.0,0.0,0.0,blue_cut|zero_power

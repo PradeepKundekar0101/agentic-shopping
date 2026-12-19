@@ -1,0 +1,56 @@
+{
+  "face_proportion_to_sizes": {
+    "wide / short": [
+      "Medium",
+      "Wide",
+      "Extra Wide"
+    ],
+    "balanced": [
+      "Narrow",
+      "Medium",
+      "Wide"
+    ],
+    "long / narrow": [
+      "Extra Narrow",
+      "Narrow",
+      "Medium"
+    ]
+  },
+  "pd_band_shift": {
+    "Narrow (<60)": -1,
+    "Medium (60–64)": 0,
+    "Wide (>64)": 1
+  },
+  "note": "Allowed sizes come from face_proportion; PD band shifts the window by one size. Products with no frame_size cannot be size-verified and are excluded from strict carts.",
+  "purchase_evidence": {
+    "wide / short": {
+      "Medium": 2580,
+      "Wide": 2364,
+      "Extra Wide": 1315,
+      "Narrow": 1092,
+      "Extra Narrow": 432
+    },
+    "balanced": {
+      "Medium": 695,
+      "Wide": 597,
+      "Extra Wide": 317,
+      "Narrow": 247,
+      "Extra Narrow": 122
+    },
+    "long / narrow": {
+      "Wide": 75,
+      "Medium": 67,
+      "Extra Wide": 35,
+      "Narrow": 25,
+      "Extra Narrow": 7
+    }
+  },
+  "high_power_rule": {
+    "abs_sph_over": 4.0,
+    "avoid_frame_types": [
+      "Rimless",
+      "Half Rim"
+    ],
+    "unless_lens_index_at_least": 1.61
+  }
+}
