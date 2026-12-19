@@ -1,0 +1,31 @@
+# Model names, budgets, tiers and thresholds. Code reads these; nothing here is hard-coded elsewhere.
+
+models:
+  small: claude-haiku-5-5        # parse, clarify, guard, explain
+  large: claude-opus-5-5         # only when the small parse is low-confidence or multi-intent
+  timeout_s: 15
+  max_retries: 2
+
+# USD per million tokens [input, output], from Anthropic's price list.
+pricing_usd_per_mtok:
+  claude-haiku-5-5: [0.10, 0.50]
+  claude-opus-5-5: [4.00, 20.00]
+usd_to_inr: 85.0                 # assumption; used only to report cost in Rs
+
+budgets:
+  max_skill_calls: 12            # 9 deterministic skills on the happy path + one repair pass
+  max_cost_inr: 0.50             # model spend per request
+  target_p50_ms: 3000
+
+policy:
+  max_frames_per_order: 2
+  max_order_value_inr: 10000
+  reservation_ttl_min: 10
+
+cart:
+  alternatives: 2                # size bands and the high-power rule come from fit_rules.json in the data folder
+
+rx:
+  sph_range: [-20.0, 20.0]
+  cyl_range: [-6.0, 6.0]
+  step: 0.25
