@@ -3,6 +3,15 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -13,6 +22,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { useShopState } from "@/components/shop-state";
 import { Spinner } from "@/components/ui/spinner";
 import {
   api,
@@ -86,7 +96,82 @@ function ProductCard({ option, best }: { option: CartOption; best?: boolean }) {
           <ConfirmButton confirm={confirm} />
         </div>
       </div>
+      <OrderConfirmDialog option={option} confirm={confirm} />
     </article>
+  );
+}
+
+/** Opens when the shopper asks in chat to buy this frame. Placing still takes their tap here, and it shares the
+ * card's order state, so the card and the dialog can never place two orders. */
+function OrderConfirmDialog({ option, confirm }: { option: CartOption; confirm: Confirm }) {
+  const { confirmCartId, setConfirmCartId } = useShopState();
+  const { line } = option;
+  const status = confirm.data?.status;
+  const done = status === "placed" || status === "already_placed" || status === "review";
+  return (
+    <AlertDialog open={confirmCartId === option.cart_id} onOpenChange={(open) => !open && setConfirmCartId(null)}>
+      <AlertDialogContent className="gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-md">
+        <div className="flex aspect-[5/2] items-center justify-center border-b-[0.5px] border-lk-border bg-white">
+          {line.image_url && (
+            // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
+            <img src={line.image_url} alt="" className="size-full object-contain" />
+          )}
+        </div>
+        <div className="flex flex-col gap-4 p-5">
+          <AlertDialogHeader className="gap-1 text-left sm:place-items-start">
+            <AlertDialogTitle className="text-lg font-semibold text-lk-strong">
+              {done ? (status === "review" ? "Sent for review" : "Order placed") : "Place this order?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm text-lk-text">{line.product_name}</AlertDialogDescription>
+          </AlertDialogHeader>
+
+          {!done && (
+            <>
+              <dl className="flex flex-col gap-1.5 text-sm">
+                <Row label="Frame" value={rupees(line.frame_price)} />
+                {line.lens_id && <Row label={line.lens_name ?? "Lenses"} value={rupees(line.lens_price)} />}
+                {line.offer_id && (
+                  <Row label={`Offer ${line.offer_id}`} value={`−${rupees(line.discount)}`} className="text-lk-green" />
+                )}
+                <Row label="You pay on delivery" value={rupees(line.total)} strong />
+              </dl>
+              <p className="text-xs text-lk-muted">
+                Cash on delivery
+                {line.eta_days != null && `, ${arrives(line.eta_days)}`}. Stock, price and the offer are checked again
+                before the order is placed.
+              </p>
+            </>
+          )}
+
+          {confirm.data && (
+            <p
+              role="status"
+              className={cn(
+                "flex items-start gap-2 text-sm",
+                status === "placed" || status === "already_placed" ? "text-lk-green" : done ? "text-lk-orange" : "text-lk-red",
+              )}
+            >
+              {(status === "placed" || status === "already_placed") && <Check className="mt-0.5 size-4 shrink-0" />}
+              {confirm.data.message}
+            </p>
+          )}
+          {confirm.error && (
+            <p role="alert" className="text-sm text-lk-red">
+              {confirm.error.message}
+            </p>
+          )}
+        </div>
+        <AlertDialogFooter className="mx-0 mb-0 border-t-[0.5px] border-lk-border bg-white px-5 py-4">
+          <AlertDialogCancel className="h-9">{done ? "Done" : "Not now"}</AlertDialogCancel>
+          {!done && (
+            <Button className="h-9 font-semibold" disabled={confirm.isPending} onClick={() => confirm.mutate()}>
+              {confirm.isPending && <Spinner />}
+              Place COD order · {rupees(line.total)}
+            </Button>
+          )}
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

@@ -69,3 +69,45 @@ def test_add_to_cart_builds_a_cart_for_that_frame_only():
     assert cart["type"] == "cart", cart
     assert [o["line"]["product_id"] for o in cart["options"]] == [pid]
     assert client.get(f"/v1/session/{sid}").json()["constraints"]["shapes"] == ["Round"]  # the shop's filters stay
+
+
+def _opts(*names):
+    return [{"cart_id": f"C-{i}", "line": {"product_name": n}} for i, n in enumerate(names)]
+
+
+@pytest.mark.parametrize("said, expected", [
+    ("please buy the da vinci one", "C-0"),
+    ("go ahead and buy it", "C-0"),            # nothing named: the best match
+    ("buy the eyeglasses", "C-0"),              # a word every option shares names nothing
+    ("buy the brown half rim", "C-2"),
+    ("haan, Vincent Chase black wala kharido", "C-1"),  # Hinglish, part of the name
+    ("haan kharido", "C-0"),
+    ("buy the vincent chase", None),            # two of them: ask
+    ("buy the brown one", None),
+    ("buy the ray ban", None),                  # not on screen
+])
+def test_buy_picks_the_frame_the_shopper_named(said, expected):
+    from app.orchestrator import _named
+
+    options = _opts("Da Vinci 10022 Brown Eyeglasses", "Vincent Chase Black Full Rim Rectangle Eyeglasses",
+                    "Vincent Chase Brown Half Rim Eyeglasses")
+    ranked, pick = _named(said, options)
+    assert (pick or {}).get("cart_id") == expected
+    assert sorted(o["cart_id"] for o in ranked) == ["C-0", "C-1", "C-2"]
+
+
+def test_buy_by_part_of_the_name_asks_the_ui_to_confirm_that_cart():
+    def chat(message, sid=None):
+        r = client.post("/v1/chat", json={"message": message, "session_id": sid})
+        return [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+
+    first = chat("black rectangle frames under Rs 1000")
+    shown = next(e for e in first if e["type"] == "cart")["options"]
+    target = shown[-1]
+    words = [w for w in target["line"]["product_name"].split()
+             if not all(w in o["line"]["product_name"].split() for o in shown)][:2]  # a part only it has
+    second = chat(f"go ahead and buy the {' '.join(words)}", first[0]["session_id"])
+    cart = next(e for e in second if e["type"] == "cart")
+    assert cart["confirm_cart_id"] == target["cart_id"] and cart["options"][0]["cart_id"] == target["cart_id"]
+    with connect() as c:  # asking opens a confirmation; only the shopper's tap places an order
+        assert c.execute("SELECT count(*) AS n FROM orders WHERE cart_id = %s", (target["cart_id"],)).fetchone()["n"] == 0

@@ -21,6 +21,9 @@ type ShopState = {
   /** The assistant is answering; it takes one message at a time. */
   chatBusy: boolean;
   setChatBusy: (busy: boolean) => void;
+  /** The cart whose order confirmation is open, after the shopper asked in chat to buy it. */
+  confirmCartId: string | null;
+  setConfirmCartId: (cartId: string | null) => void;
 };
 
 const Ctx = createContext<ShopState | null>(null);
@@ -34,6 +37,7 @@ export function ShopStateProvider({ children }: { children: React.ReactNode }) {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatFull, setChatFull] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [confirmCartId, setConfirmCartId] = useState<string | null>(null);
   const senderRef = useRef<((text: string, productId?: string) => void) | null>(null);
   const ask = useCallback((text: string, productId?: string) => {
     setChatOpen(true); // small screens: show the reply coming in
@@ -41,7 +45,8 @@ export function ShopStateProvider({ children }: { children: React.ReactNode }) {
   }, []);
   return (
     <Ctx.Provider
-      value={{ picks, setPicks, chatOpen, setChatOpen, chatFull, setChatFull, ask, senderRef, chatBusy, setChatBusy }}
+      value={{ picks, setPicks, chatOpen, setChatOpen, chatFull, setChatFull, ask, senderRef, chatBusy, setChatBusy,
+        confirmCartId, setConfirmCartId }}
     >
       {children}
     </Ctx.Provider>

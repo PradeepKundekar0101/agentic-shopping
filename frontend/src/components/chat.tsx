@@ -101,6 +101,7 @@ export function Chat() {
     retry: false,
   });
 
+  const { setConfirmCartId } = useShopState();
   // Every event belongs to the newest turn: only one request streams at a time.
   const onEvent = useCallback(
     (e: StreamEvent) => {
@@ -121,12 +122,16 @@ export function Chat() {
           last.requestId = (e as TraceInfo).request_id;
           last.latencyMs = (e as TraceInfo).latency_ms;
         }
-        else if (e.type === "clarify" || e.type === "cart" || e.type === "no_cart") last.outcome = e as Outcome;
+        else if (e.type === "clarify" || e.type === "cart" || e.type === "no_cart") {
+          last.outcome = e as Outcome;
+          // Only a reply streaming now opens it: reopening an old conversation must not pop a purchase dialog.
+          if (e.type === "cart" && e.confirm_cart_id) setConfirmCartId(e.confirm_cart_id as string);
+        }
         else return ts;
         return [...ts.slice(0, -1), last];
       });
     },
-    [sessionId],
+    [sessionId, setConfirmCartId],
   );
   const reply = useStream(onEvent);
   const { stop } = reply;

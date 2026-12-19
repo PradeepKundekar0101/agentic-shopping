@@ -122,6 +122,8 @@ export type Outcome =
       tier: string;
       requires_confirmation: boolean;
       coupon_notes: string[];
+      /** The shopper asked in chat to buy this cart: open its confirmation (never places it by itself). */
+      confirm_cart_id?: string | null;
     }
   | {
       type: "no_cart";

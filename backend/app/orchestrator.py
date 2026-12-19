@@ -44,6 +44,33 @@ BUY = re.compile(r"\b(buy|purchase|checkout|place (?:the |my |an |this )?order|o
                  r"book (?:it|this|that))\b", re.I)
 
 
+# Words that ask to buy without naming a frame: "go ahead and buy it" means the best match on screen.
+FILLER = {"go", "ahead", "and", "please", "pls", "the", "it", "this", "that", "one", "me", "for", "i", "want", "to",
+          "a", "now", "just", "ok", "okay", "yes", "haan", "pair", "frame", "frames", "glasses", "chashma", "kar", "karo",
+          "do", "de", "dijiye", "buy", "purchase", "checkout", "place", "my", "an", "order", "book", "le", "lo",
+          "lelo", "same", "wala", "wali", "wale", "kharido", "kharid", "kharidna", "chahiye"}
+
+
+def _named(text: str, options: list[dict]) -> tuple[list[dict], dict | None]:
+    """Which cart the shopper meant: options re-ordered with it first, and it, or None when it is unclear.
+    A word every option shares ("Eyeglasses") tells nothing; a tie or an unmatched name is unclear."""
+    said = set(re.findall(r"\w+", text.lower()))
+    names = [set(re.findall(r"\w+", o["line"]["product_name"].lower())) for o in options]
+    common = set.intersection(*names) if len(names) > 1 else set()
+
+    def score(i: int) -> float:
+        return sum(1 / sum(w in n for n in names) for w in (said & names[i]) - common)
+
+    order = sorted(range(len(options)), key=lambda i: -score(i))  # stable: ties keep the agent's ranking
+    ranked = [options[i] for i in order]
+    top = score(order[0])
+    if top > 0:
+        clear = len(order) == 1 or top > score(order[1])
+        return ranked, ranked[0] if clear else None
+    # "buy it": every word is filler or shared by all options, so they mean the best match; anything else is unclear
+    return ranked, ranked[0] if not said - FILLER - common else None
+
+
 def _set_fields(c: Constraints) -> dict:
     defaults = Constraints().model_dump(mode="json")
     keep = ("requested_coupons", "injection_flags", "unknown_city")
@@ -394,17 +421,20 @@ class Turn:
                "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", [])}
 
     def _reshow(self, last: dict) -> Iterator[dict]:
-        """The shopper asked to buy: show the same verified cart, the one they named first, and point to Confirm.
-        Confirm re-runs the policy engine on fresh data, so an older cart is still checked before any write."""
-        said = set(re.findall(r"\w+", self.text.lower()))
-        options = sorted(last["options"],
-                         key=lambda o: -len(said & set(re.findall(r"\w+", o["line"]["product_name"].lower()))))
-        best = options[0]["line"]
-        msg = (f"Tap Place COD order on {best['product_name']} (Rs {best['total']:g}) to buy it, cash on delivery. "
-               "I only place an order after you confirm it.")
+        """The shopper asked to buy: show the same verified cart, the one they named first, and ask the UI to open
+        its confirmation for it. Nothing is ordered here: the shopper still taps Place COD order, and that re-runs
+        the policy engine on fresh data, so an older cart is still checked before any write."""
+        options, pick = _named(self.text, last["options"])
+        if pick:
+            best = pick["line"]
+            msg = (f"Here is {best['product_name']} (Rs {best['total']:g}). Tap Place COD order to buy it, cash on "
+                   "delivery. I only place an order after you confirm it.")
+        else:
+            msg = "Which one should I order? Say its name, or tap Place COD order on the one you want."
         self.result.update(outcome="cart", message=msg, options=options, gate=last.get("gate"))
         yield {"type": "cart", "options": options, "gate": last.get("gate"), "tier": "T2",
-               "requires_confirmation": True, "coupon_notes": last.get("coupon_notes", [])}
+               "requires_confirmation": True, "coupon_notes": last.get("coupon_notes", []),
+               "confirm_cart_id": pick["cart_id"] if pick else None}
 
     def _review(self, ctx: Ctx, line: Line, gate, reply: str) -> Iterator[dict]:
         """Verifier agent: soft-fit findings on a gate-passed cart. Recorded, never blocking."""
