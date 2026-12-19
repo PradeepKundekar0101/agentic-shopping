@@ -1,0 +1,39 @@
+import os
+
+import pytest
+from dotenv import load_dotenv
+
+load_dotenv()
+# Tests never write traces to the shared Langfuse project.
+for _k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+    os.environ.pop(_k, None)
+
+VOCAB = {
+    "shapes": ["Aviator", "Cat Eye", "Clubmaster", "Geometric", "Oval", "Rectangle", "Round", "Square"],
+    "frame_types": ["Full Rim", "Half Rim", "Rimless"],
+    "brands": ["John Jacobs", "Lenskart Air", "Vincent Chase", "Vincent Chase Online"],
+    "colors": ["Black", "Blue", "Brown", "Gold", "Gray", "Grey", "Matte", "Tortoise", "Transparent", "White"],
+    "cities": ["Bengaluru", "Chennai", "Delhi", "Mumbai", "Pune"],
+    "offer_ids": ["OFF-10-2500", "OFF-BLUE-FREE", "OFF-EXPIRED", "OFF-VC-300"],
+}
+
+
+@pytest.fixture
+def db_vocab(monkeypatch):
+    """Fixed catalog vocabulary, so parser tests run without a database."""
+    import app.skills.parse_request.handler as h
+
+    monkeypatch.setattr(h, "vocab", lambda: VOCAB)
+    return VOCAB
+
+
+@pytest.fixture
+def conn():
+    """A real connection to the seeded database, rolled back after the test."""
+    if not os.getenv("DATABASE_URL"):
+        pytest.skip("DATABASE_URL not set")
+    from app.db import connect
+
+    with connect() as c:
+        yield c
+        c.rollback()
