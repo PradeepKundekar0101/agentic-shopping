@@ -32,13 +32,19 @@ Fresh machine with new data: `make setup && make seed DATA=/path/to/folder && ma
 
 ```
 PARSE -> [RESOLVE_CUSTOMER] -> MEMORY -> [RX_CHECK] -> [CLARIFY] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY
-      -> PRICE -> BUILD_CART -> VERIFY (deterministic gate) -> [REPAIR once] -> RESPOND
+      -> PRICE -> BUILD_CART -> VERIFY (deterministic gate) -> [REPAIR once] -> REVIEW (verifier agent) -> RESPOND
+      no cart: EXPLAIN (explain_alternatives) -> RESPOND
 confirm: POLICY ENGINE (code) -> GUARD MODEL (independent) -> reserve_and_order (one transaction) | review_queue (T3)
 ```
 
 - `backend/app/orchestrator.py`: the state machine. Streams each step; never returns a cart the gate failed.
 - `backend/app/skills/<name>/`: `SKILL.md` (front-matter is all a router reads), `schema.py`, `handler.py`, `tests/`.
 - `backend/app/rules.py`: every business rule, once. `verifier.py` re-applies them on fresh Postgres reads.
+- `backend/app/verifier_agent.py`: a separate Haiku call after the gate on soft fit only (style words, lens feature,
+  trade-offs the reply hides). It sees only gate-passed carts and cannot change the verdict; findings are a trace
+  score and an eval candidate.
+- `explain_alternatives` skill: when no cart fits, words the code-computed relaxations in the shopper's language.
+  Any number not in its input sends it back to the plain code message.
 - `backend/app/policy.py`: risk tiers and the code-only guard in front of every write; decisions go to `audit_log`.
 - `backend/app/guard.py`: the second write guard. A separate Haiku call that sees only the shopper's messages and the
   exact order; `allow | block | escalate`. Both layers must allow; no answer means a human reviews it.
@@ -53,6 +59,10 @@ confirm: POLICY ENGINE (code) -> GUARD MODEL (independent) -> reserve_and_order 
 - `backend/config.yaml`: models, prices, budgets, tier limits. `fit_rules.json` comes with the data folder.
 - `backend/evals/`: `make eval` runs `practice_v1` (DB), `hard_v1.jsonl` and `regressions.jsonl` through the real agent,
   re-verifies each cart against ground truth, and writes `evals/results/<run>.json` plus a Langfuse dataset run.
+- Closed loop: a gate fail, a verifier finding, a thumbs down or an exception in a live chat goes to `eval_candidates`.
+  `make promote` lists them; `make promote ID=12 EXPECT=cart` replays that session's messages as a new
+  `regressions.jsonl` item (the next `make eval` runs it); `make promote DISMISS=12` drops one.
+  Eval runs never add candidates: their failures are in the eval report.
 
 ## API
 
