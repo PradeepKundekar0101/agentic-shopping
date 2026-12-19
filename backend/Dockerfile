@@ -10,6 +10,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
+COPY config.yaml ./
+# Data (and fit_rules.json) is never baked in: mount it and set FIT_RULES_PATH.
 
 # App Platform routes traffic to $PORT (8080 by default).
 CMD ["sh", "-c", "uv run --no-sync fastapi run app/main.py --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers"]

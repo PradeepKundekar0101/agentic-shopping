@@ -1,23 +1,38 @@
-import base64
+import asyncio
+import logging
 import os
-from typing import Annotated
+import queue
+import threading
+import time
+from collections.abc import AsyncIterator
+import uuid
+from collections import defaultdict, deque
+from datetime import date
+from typing import Annotated, Literal
 
 from dotenv import load_dotenv
 
 load_dotenv()  # before app imports so SDKs see env vars
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
+from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from psycopg.types.json import Jsonb  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
-from app import agent  # noqa: E402
-from app.db import get_supabase  # noqa: E402
+from app import policy, tracing  # noqa: E402
+from app.config import config  # noqa: E402
+from app.context import Ctx  # noqa: E402
+from app.db import connect  # noqa: E402
+from app.models import Constraints, Line, Rx  # noqa: E402
+from app.orchestrator import Turn  # noqa: E402
+from app.skills import invoke, manifest  # noqa: E402
 from app.streaming import sse_response  # noqa: E402
+from app.verifier import verify  # noqa: E402
 
-IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}  # what Claude accepts
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # Claude API per-image limit
-MAX_IMAGES = 4  # keeps the base64 request under the API's 32 MB limit
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger(__name__)
 
-app = FastAPI(title="Vision Hack API")
+app = FastAPI(title="Vision Hack - Agentic Shopping API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000").split(","),
@@ -26,41 +41,261 @@ app.add_middleware(
 )
 
 
+# ---------------------------------------------------------------- auth + rate limit
+def _tokens() -> dict[str, str]:
+    # API_TOKENS="token1:user1,token2:user2". Unset means local dev: every caller is user "dev".
+    pairs = [p.split(":", 1) for p in os.getenv("API_TOKENS", "").split(",") if ":" in p]
+    return {t.strip(): u.strip() for t, u in pairs}
+
+
+_hits: dict[str, deque] = defaultdict(deque)
+RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MIN", "30"))
+
+
+def current_user(authorization: Annotated[str | None, Header()] = None) -> str:
+    tokens = _tokens()
+    if not tokens:
+        user = "dev"
+    else:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        if token not in tokens:
+            raise HTTPException(401, "Missing or invalid API token")
+        user = tokens[token]
+    # shortcut: in-memory per-process limiter, move to Redis when running more than one API instance
+    now, q = time.monotonic(), _hits[user]
+    while q and now - q[0] > 60:
+        q.popleft()
+    if len(q) >= RATE_LIMIT:
+        raise HTTPException(429, "Too many requests, slow down")
+    q.append(now)
+    return user
+
+
+User = Annotated[str, Depends(current_user)]
+
+
+# ---------------------------------------------------------------- health
 @app.get("/api/health")
 def health():
     return {
         "status": "ok",
-        "supabase": get_supabase() is not None,
+        "database": bool(os.getenv("DATABASE_URL")),
         "anthropic": bool(os.getenv("ANTHROPIC_API_KEY")),
-        "langfuse": bool(os.getenv("LANGFUSE_PUBLIC_KEY")),
-        "model": agent.MODEL,
+        "langfuse": tracing.enabled(),
+        "model": config()["models"]["small"],
     }
 
 
-async def image_block(file: UploadFile) -> dict:
-    if file.content_type not in IMAGE_TYPES:
-        raise HTTPException(415, f"{file.filename}: use JPEG, PNG, WebP or GIF")
-    data = await file.read(MAX_IMAGE_BYTES + 1)
-    if len(data) > MAX_IMAGE_BYTES:
-        raise HTTPException(413, f"{file.filename}: images must be 5 MB or smaller")
-    return {
-        "type": "image",
-        "source": {
-            "type": "base64",
-            "media_type": file.content_type,
-            "data": base64.b64encode(data).decode(),
-        },
-    }
+@app.get("/v1/skills")
+def skills():
+    return manifest()
 
 
-@app.post("/api/chat")
-async def chat(
-    message: Annotated[str, Form(min_length=1, max_length=10_000)],
-    images: Annotated[list[UploadFile], File()] = [],
-):
-    """Streams the reply as Server-Sent Events (see app/streaming.py)."""
-    if len(images) > MAX_IMAGES:
-        raise HTTPException(413, f"Send at most {MAX_IMAGES} images")
-    blocks = [await image_block(f) for f in images]
-    content = [*blocks, {"type": "text", "text": message}] if blocks else message
-    return sse_response(agent.stream(content))
+# ---------------------------------------------------------------- chat
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=10_000)
+    session_id: str | None = Field(None, max_length=64)
+
+
+@app.post("/v1/chat")
+def chat(body: ChatIn, user: User):
+    """Streams the agent's steps, then a cart / no_cart / clarify event, as Server-Sent Events."""
+    turn = Turn(body.message, body.session_id, user)
+    return sse_response(_in_one_thread(turn))
+
+
+async def _in_one_thread(events) -> AsyncIterator[dict]:
+    """Run a sync event generator start to finish on ONE worker thread. Tracing keeps the current span in
+    context variables, which do not follow a generator that resumes on a different pool thread each step."""
+    q: queue.Queue = queue.Queue()
+    done = object()
+
+    def pump():
+        try:
+            for ev in events:
+                q.put(ev)
+        except Exception as e:  # surfaced to the client by sse_response
+            q.put(e)
+        finally:
+            q.put(done)
+
+    threading.Thread(target=pump, daemon=True).start()
+    while (item := await asyncio.to_thread(q.get)) is not done:
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+@app.get("/v1/session/{session_id}")
+def session(session_id: str, user: User):
+    with connect() as conn:
+        s = conn.execute("SELECT * FROM sessions WHERE session_id = %s AND user_id = %s", (session_id, user)).fetchone()
+        if not s:
+            raise HTTPException(404, "No such session")
+        turns = conn.execute("SELECT request_id, text, outcome, result, latency_ms, cost_inr, created_at FROM turns "
+                             "WHERE session_id = %s ORDER BY id", (session_id,)).fetchall()
+    return {**s, "turns": turns}
+
+
+# ---------------------------------------------------------------- confirm (HITL for T2)
+class ConfirmIn(BaseModel):
+    idempotency_key: str = Field(min_length=8, max_length=200)
+
+
+def _cart_line(conn, cart_id: str) -> Line | None:
+    r = conn.execute(
+        """SELECT ci.*, c.offer_id, c.discount::float AS discount, c.total::float AS total, p.product_name, p.brand_name,
+                  p.frame_shape, p.frame_type, p.frame_color, p.frame_size, p.image_url, l.name AS lens_name
+             FROM cart_items ci JOIN carts c USING (cart_id) JOIN catalog p USING (product_id)
+             LEFT JOIN lenses l USING (lens_id) WHERE ci.cart_id = %s""", (cart_id,)).fetchone()
+    if not r:
+        return None
+    return Line(product_id=r["product_id"], product_name=r["product_name"], brand_name=r["brand_name"],
+                frame_shape=r["frame_shape"], frame_type=r["frame_type"], frame_color=r["frame_color"],
+                frame_size=r["frame_size"], image_url=r["image_url"], frame_price=float(r["frame_price"]),
+                lens_id=r["lens_id"], lens_name=r["lens_name"], lens_price=float(r["lens_price"]),
+                warehouse_id=r["warehouse_id"], eta_days=r["eta_days"], offer_id=r["offer_id"],
+                discount=r["discount"], total=r["total"])
+
+
+def _next_best(conn, cart_id: str, today: date) -> dict | None:
+    """The next option from the same request that still passes the gate on fresh data."""
+    rows = conn.execute(
+        """SELECT o.cart_id, o.constraints FROM carts o JOIN carts c ON c.request_id = o.request_id
+            WHERE c.cart_id = %s AND o.cart_id <> c.cart_id AND o.status = 'open' ORDER BY o.created_at""",
+        (cart_id,)).fetchall()
+    for r in rows:
+        line = _cart_line(conn, r["cart_id"])
+        state = r["constraints"]
+        rx = Rx.model_validate(state["rx"]) if state.get("rx") else None
+        if line and verify(conn, Constraints.model_validate(state["constraints"]), state.get("sizes") or [], rx,
+                           line, today).passed:
+            return {"cart_id": r["cart_id"], "line": line.model_dump(mode="json")}
+    return None
+
+
+@app.post("/v1/cart/{cart_id}/confirm")
+def confirm(cart_id: str, body: ConfirmIn, user: User):
+    today = date.today()
+    request_id = f"R-{uuid.uuid4().hex[:12]}"
+    with connect() as conn:
+        cart = conn.execute("SELECT session_id, user_id FROM carts WHERE cart_id = %s", (cart_id,)).fetchone()
+        if not cart or cart["user_id"] != user:
+            raise HTTPException(404, "No such cart")
+        done = conn.execute("SELECT order_id FROM orders WHERE idempotency_key = %s AND cart_id = %s",
+                            (body.idempotency_key, cart_id)).fetchone()
+        if done:  # retry or double click: same answer, nothing placed twice
+            return {"status": "already_placed", "order_id": done["order_id"], "message": "Order already placed.",
+                    "policy": None}
+        ctx = Ctx(conn=conn, today=today, request_id=request_id, session_id=cart["session_id"], user_id=user)
+        with tracing.trace("confirm_order", session_id=cart["session_id"], user_id=user, request_id=request_id,
+                           tags=["confirm"], input={"cart_id": cart_id}) as root:
+            with tracing.span("policy_engine", as_type="guardrail", input={"cart_id": cart_id}) as s:
+                d = policy.check_order(conn, cart_id, user, body.idempotency_key, today)
+                s.update(output=d.model_dump())
+            policy.audit(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
+                         actor="policy_engine", action="reserve_and_order", d=d, extra={"cart_id": cart_id})
+            root.score_trace(name="guard_decision", value=d.decision, data_type="CATEGORICAL")
+            pol = d.model_dump()
+            if d.decision == "escalate":
+                rid = policy.send_to_review(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
+                                            action={"action": "reserve_and_order", "cart_id": cart_id}, d=d)
+                conn.execute("UPDATE carts SET status = 'review' WHERE cart_id = %s", (cart_id,))
+                conn.commit()
+                return {"status": "review", "message": f"Sent to a human for review (#{rid}): {d.reason}.",
+                        "policy": pol}
+            if d.decision == "block" and not d.out_of_stock:
+                conn.commit()
+                return {"status": "blocked", "message": f"Not placed: {d.reason}.", "policy": pol}
+            if d.decision == "allow":
+                ctx.grants.add(("reserve_and_order", cart_id))
+                out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=body.idempotency_key)
+                root.update(output=out.model_dump())
+                if out.status in ("placed", "already_placed"):
+                    return {"status": out.status, "order_id": out.order_id, "policy": pol,
+                            "message": f"Order {out.order_id} placed, cash on delivery."}
+                if out.status == "not_open":
+                    return {"status": "blocked", "message": "This cart is no longer open.", "policy": pol}
+            conn.commit()
+            nxt = _next_best(conn, cart_id, today)
+            return {"status": "out_of_stock", "policy": pol, "next_best": nxt,
+                    "message": "Just sold out." + (" Here is the next best option that still passes every rule."
+                                                   if nxt else " No other option from this search is still available.")}
+
+
+# ---------------------------------------------------------------- review queue (T3, human)
+@app.get("/v1/review-queue")
+def review_queue(user: User):
+    with connect() as conn:
+        return conn.execute("SELECT id, tier, action, reasons, status, request_id, created_at FROM review_queue "
+                            "ORDER BY status = 'pending' DESC, id DESC LIMIT 50").fetchall()
+
+
+class DecideIn(BaseModel):
+    decision: Literal["approve", "reject"]
+
+
+@app.post("/v1/review-queue/{item_id}/decide")
+def decide(item_id: int, body: DecideIn, user: User):
+    with connect() as conn:
+        item = conn.execute("SELECT * FROM review_queue WHERE id = %s FOR UPDATE", (item_id,)).fetchone()
+        if not item or item["status"] != "pending":
+            raise HTTPException(404, "No pending review item")
+        status = "approved" if body.decision == "approve" else "rejected"
+        conn.execute("UPDATE review_queue SET status = %s, decided_by = %s, decided_at = now() WHERE id = %s",
+                     (status, user, item_id))
+        conn.execute("""INSERT INTO audit_log (session_id, user_id, request_id, actor, action, tier, decision, detail)
+                        VALUES (%s, %s, %s, 'human', %s, %s, %s, %s)""",
+                     (item["session_id"], user, item["request_id"], item["action"].get("action", "unknown"),
+                      item["tier"], "allow" if status == "approved" else "block", Jsonb({"review_id": item_id})))
+        result = {"status": status}
+        cart_id = item["action"].get("cart_id")
+        if status == "approved" and cart_id:
+            conn.execute("UPDATE carts SET status = 'open' WHERE cart_id = %s AND status = 'review'", (cart_id,))
+            ctx = Ctx(conn=conn, today=date.today(), request_id=item["request_id"] or "", session_id=item["session_id"] or "",
+                      user_id=item["user_id"] or "")
+            ctx.grants.add(("reserve_and_order", cart_id))  # a human approved this exact cart
+            out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=f"review-{item_id}-{cart_id}")
+            result["order"] = out.model_dump()
+        conn.commit()
+        return result
+
+
+# ---------------------------------------------------------------- feedback + traces
+class FeedbackIn(BaseModel):
+    request_id: str
+    value: Literal[1, -1]
+    comment: str | None = Field(None, max_length=2000)
+
+
+@app.post("/v1/feedback")
+def feedback(body: FeedbackIn, user: User):
+    with connect() as conn:
+        t = conn.execute("SELECT text, constraints, result FROM turns WHERE request_id = %s AND user_id = %s",
+                         (body.request_id, user)).fetchone()
+        if not t:
+            raise HTTPException(404, "No such request")
+        trace_id = (t["result"] or {}).get("trace_id")
+        if trace_id and tracing.enabled():
+            from langfuse import get_client
+
+            get_client().create_score(trace_id=trace_id, name="user_feedback", value=float(body.value),
+                                      comment=body.comment)
+            tracing.flush()
+        if body.value == -1:  # closed loop: a thumbs down becomes an eval candidate
+            conn.execute("INSERT INTO eval_candidates (request_id, text, constraints, reason, detail) "
+                         "VALUES (%s, %s, %s, 'thumbs_down', %s)",
+                         (body.request_id, t["text"], Jsonb(t["constraints"]), Jsonb({"comment": body.comment})))
+        conn.commit()
+    return {"ok": True}
+
+
+@app.get("/v1/traces/{request_id}")
+def trace_link(request_id: str, user: User):
+    with connect() as conn:
+        t = conn.execute("SELECT result FROM turns WHERE request_id = %s AND user_id = %s",
+                         (request_id, user)).fetchone()
+    if not t:
+        raise HTTPException(404, "No such request")
+    trace_id = (t["result"] or {}).get("trace_id")
+    return {"request_id": request_id, "trace_id": trace_id, "trace_url": tracing.trace_url(trace_id)}

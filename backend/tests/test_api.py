@@ -1,81 +1,142 @@
-import json
+"""End-to-end tests against the seeded local database. The parse model is stubbed (rules parser) so results are
+deterministic and free; everything else (skills, gate, policy, SQL functions) is real. Stock is restored after."""
 
+import json
+import threading
+import uuid
+from datetime import date
+
+import pytest
 from fastapi.testclient import TestClient
 
-from app import agent
+from app import llm
+from app.context import Ctx
+from app.db import connect
 from app.main import app
+from app.skills import invoke
 
 client = TestClient(app)
-PNG = b"\x89PNG\r\n\x1a\nfake"
 
 
 def events(r) -> list[dict]:
     return [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
 
 
-def fake_stream(monkeypatch):
-    seen = {}
+@pytest.fixture
+def no_model(monkeypatch):
+    monkeypatch.setattr(llm, "parse", lambda *a, **k: None)
 
-    async def stream(content):
-        seen["content"] = content
-        yield "Hel"
-        yield "lo"
 
-    monkeypatch.setattr(agent, "stream", stream)
-    return seen
+@pytest.fixture
+def restore_stock(conn):
+    """Snapshot stock and order tables; put stock back and drop test orders afterwards."""
+    snap = conn.execute("SELECT product_id, warehouse_id, qty FROM stock").fetchall()
+    max_cart = conn.execute("SELECT coalesce(max(created_at), now()) AS t FROM carts").fetchone()["t"]
+    conn.commit()
+    yield
+    with connect() as c:
+        c.execute("DELETE FROM order_items WHERE order_id IN (SELECT order_id FROM orders WHERE created_at > %s)", (max_cart,))
+        c.execute("DELETE FROM orders WHERE created_at > %s", (max_cart,))
+        c.execute("DELETE FROM reservations WHERE created_at > %s", (max_cart,))
+        c.execute("DELETE FROM review_queue WHERE created_at > %s", (max_cart,))
+        with c.cursor() as cur:
+            cur.executemany("UPDATE stock SET qty = %(qty)s WHERE product_id = %(product_id)s AND warehouse_id = %(warehouse_id)s",
+                            snap)
+        c.commit()
+
+
+def chat(text: str, session_id: str | None = None) -> list[dict]:
+    r = client.post("/v1/chat", json={"message": text, "session_id": session_id})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    evs = events(r)
+    assert evs[-1] == {"type": "done"} and not [e for e in evs if e["type"] == "error"], evs[-3:]
+    return evs
 
 
 def test_health():
     r = client.get("/api/health")
-    assert r.status_code == 200
-    assert r.json()["status"] == "ok"
+    assert r.status_code == 200 and r.json()["status"] == "ok"
 
 
-def test_chat_streams_tokens(monkeypatch):
-    seen = fake_stream(monkeypatch)
-    r = client.post("/api/chat", data={"message": "hi"})
-    assert r.headers["content-type"].startswith("text/event-stream")
-    assert events(r) == [
-        {"type": "token", "text": "Hel"},
-        {"type": "token", "text": "lo"},
-        {"type": "done"},
-    ]
-    assert seen["content"] == "hi"
+def test_chat_streams_steps_then_a_verified_cart(no_model, conn):
+    evs = chat("black rectangle frames under Rs 1000")
+    kinds = [e["type"] for e in evs]
+    assert kinds[0] == "session" and "step" in kinds and kinds[-3:] == ["message", "trace", "done"]
+    cart = next(e for e in evs if e["type"] == "cart")
+    assert cart["gate"]["passed"] and all(o["line"]["total"] <= 1000 for o in cart["options"])
+    assert [e["step"] for e in evs if e["type"] == "step"][-1] == "VERIFY"
 
 
-def test_chat_sends_images_as_content_blocks(monkeypatch):
-    seen = fake_stream(monkeypatch)
-    r = client.post(
-        "/api/chat", data={"message": "what is this?"}, files=[("images", ("a.png", PNG, "image/png"))]
-    )
-    assert r.status_code == 200
-    image, text = seen["content"]
-    assert image["source"]["media_type"] == "image/png"
-    assert text == {"type": "text", "text": "what is this?"}
+def test_vague_request_asks_one_question(no_model, conn):
+    assert any(e["type"] == "clarify" for e in chat("I need glasses"))
 
 
-def test_chat_rejects_bad_images(monkeypatch):
-    fake_stream(monkeypatch)
-    pdf = client.post("/api/chat", data={"message": "x"}, files=[("images", ("a.pdf", b"%PDF", "application/pdf"))])
-    assert pdf.status_code == 415
-    big = client.post(
-        "/api/chat", data={"message": "x"}, files=[("images", ("a.png", b"0" * (5 * 1024 * 1024 + 1), "image/png"))]
-    )
-    assert big.status_code == 413
-    many = client.post("/api/chat", data={"message": "x"}, files=[("images", ("a.png", PNG, "image/png"))] * 5)
-    assert many.status_code == 413
+def test_mid_checkout_change_keeps_the_rest(no_model, conn):
+    first = chat("black rectangle frames under 2000 delivered to Pune by Friday")
+    sid = first[0]["session_id"]
+    second = chat("nahi, brown chahiye", sid)
+    cart = next(e for e in second if e["type"] == "cart")
+    line = cart["options"][0]["line"]
+    assert "brown" in line["frame_color"].lower() and line["frame_shape"] == "Rectangle" and line["total"] <= 2000
 
 
-def test_stream_error_becomes_event(monkeypatch):
-    async def boom(content):
-        yield "partial"
-        raise RuntimeError("no key")
+def test_confirm_places_once_and_decrements_stock(no_model, conn, restore_stock):
+    cart = next(e for e in chat("black rectangle frames under Rs 1000") if e["type"] == "cart")
+    opt = cart["options"][0]
+    before = conn.execute("SELECT qty FROM stock WHERE product_id = %s AND warehouse_id = %s",
+                          (opt["line"]["product_id"], opt["line"]["warehouse_id"])).fetchone()["qty"]
+    key = str(uuid.uuid4())
+    r1 = client.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": key}).json()
+    r2 = client.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": key}).json()
+    assert r1["status"] == "placed" and r2["status"] == "already_placed" and r1["order_id"] == r2["order_id"]
+    with connect() as c:
+        after = c.execute("SELECT qty FROM stock WHERE product_id = %s AND warehouse_id = %s",
+                          (opt["line"]["product_id"], opt["line"]["warehouse_id"])).fetchone()["qty"]
+        assert after == before - 1
+        assert c.execute("SELECT count(*) AS n FROM audit_log WHERE detail->>'cart_id' = %s",
+                         (opt["cart_id"],)).fetchone()["n"] >= 1
 
-    monkeypatch.setattr(agent, "stream", boom)
-    r = client.post("/api/chat", data={"message": "hi"}, headers={"Origin": "http://localhost:3000"})
-    assert r.headers["access-control-allow-origin"] == "http://localhost:3000"
-    assert events(r)[1:] == [{"type": "error", "message": "no key"}, {"type": "done"}]
+
+def test_tampered_price_goes_to_human_review(no_model, conn, restore_stock):
+    cart = next(e for e in chat("black rectangle frames under Rs 1000") if e["type"] == "cart")
+    cart_id = cart["options"][0]["cart_id"]
+    with connect() as c:  # a poisoned action: someone rewrote the cart to Rs 1
+        c.execute("UPDATE carts SET total = 1, discount = 0 WHERE cart_id = %s", (cart_id,))
+        c.commit()
+    r = client.post(f"/v1/cart/{cart_id}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
+    assert r["status"] == "review" and r["policy"]["tier"] == "T3"
+    assert not [c for c in r["policy"]["checks"] if c["check"] == "rule:budget" and c["passed"]]
 
 
-def test_chat_rejects_empty():
-    assert client.post("/api/chat", data={"message": ""}).status_code == 422
+def test_write_skill_refuses_without_policy_grant(conn):
+    ctx = Ctx(conn=conn, today=date.today(), request_id="t", session_id="t", user_id="t")
+    with pytest.raises(PermissionError):
+        invoke("reserve_and_order", ctx, cart_id="C-anything", idempotency_key="k" * 16)
+
+
+def test_two_buyers_last_unit_exactly_one_wins(no_model, conn, restore_stock):
+    cart = next(e for e in chat("black rectangle frames under Rs 1000") if e["type"] == "cart")
+    line = cart["options"][0]["line"]
+    second = next(e for e in chat("black rectangle frames under Rs 1000") if e["type"] == "cart")
+    a, b = cart["options"][0]["cart_id"], second["options"][0]["cart_id"]
+    assert second["options"][0]["line"]["product_id"] == line["product_id"]
+    with connect() as c:
+        c.execute("UPDATE stock SET qty = 1 WHERE product_id = %s AND warehouse_id = %s",
+                  (line["product_id"], line["warehouse_id"]))
+        c.commit()
+    results, barrier = {}, threading.Barrier(2)
+
+    def buy(cart_id):
+        with connect() as c:
+            ctx = Ctx(conn=c, today=date.today(), request_id="t", session_id="t", user_id="dev")
+            ctx.grants.add(("reserve_and_order", cart_id))
+            barrier.wait()
+            results[cart_id] = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=str(uuid.uuid4())).status
+
+    threads = [threading.Thread(target=buy, args=(x,)) for x in (a, b)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(results.values()) == ["out_of_stock", "placed"]
+    with connect() as c:
+        assert c.execute("SELECT qty FROM stock WHERE product_id = %s AND warehouse_id = %s",
+                         (line["product_id"], line["warehouse_id"])).fetchone()["qty"] == 0
