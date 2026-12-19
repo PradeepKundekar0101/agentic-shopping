@@ -32,6 +32,8 @@ export const STEP_LABELS: Record<string, string> = {
   BUILD_CART: "Building your cart",
   REPAIR: "Retrying without failed options",
   VERIFY: "Double-checking everything",
+  REVIEW: "Reviewing the fit",
+  EXPLAIN: "Explaining what didn't fit",
 };
 
 const KINDS: Record<ToolCall["kind"], { label: string; icon: LucideIcon; tone: string }> = {

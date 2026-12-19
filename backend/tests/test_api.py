@@ -2,6 +2,7 @@
 deterministic and free; everything else (skills, gate, policy, SQL functions) is real. Stock is restored after."""
 
 import json
+import sys
 import threading
 import uuid
 from datetime import date
@@ -75,7 +76,50 @@ def test_chat_streams_steps_then_a_verified_cart(no_model, conn):
     assert kinds[0] == "session" and "step" in kinds and kinds[-3:] == ["message", "trace", "done"]
     cart = next(e for e in evs if e["type"] == "cart")
     assert cart["gate"]["passed"] and all(o["line"]["total"] <= 1000 for o in cart["options"])
-    assert [e["step"] for e in evs if e["type"] == "step"][-1] == "VERIFY"
+    assert [e["step"] for e in evs if e["type"] == "step"][-2:] == ["VERIFY", "REVIEW"]
+
+
+def test_verifier_findings_become_eval_candidates_and_promote(no_model, conn, monkeypatch, tmp_path):
+    from app import verifier_agent
+    from evals import promote
+
+    real = llm.parse
+
+    def fake(ctx, *, output, **kw):
+        if output is verifier_agent.Review:
+            return verifier_agent.Review(findings=[verifier_agent.Finding(aspect="style", issue="asked nerdy, got plain")])
+        return real(ctx, output=output, **kw)
+
+    monkeypatch.setattr(llm, "parse", fake)
+    evs = chat("black rectangle frames under Rs 1000")
+    review = next(e for e in evs if e["type"] == "step" and e["step"] == "REVIEW")
+    assert review["data"]["findings"][0]["aspect"] == "style" and any(e["type"] == "cart" for e in evs)
+    rid = evs[0]["request_id"]
+    cand = conn.execute("SELECT * FROM eval_candidates WHERE request_id = %s", (rid,)).fetchone()
+    try:
+        assert cand["reason"] == "verifier_finding"
+        monkeypatch.setattr(promote, "PATH", tmp_path / "regressions.jsonl")
+        monkeypatch.setattr(sys, "argv", ["promote", "--id", str(cand["id"]), "--expect", "cart"])
+        assert promote.main() == 0
+        item = json.loads(promote.PATH.read_text())
+        assert item["turns"] == ["black rectangle frames under Rs 1000"] and item["expect"] == "cart"
+        conn.rollback()
+        status = conn.execute("SELECT status FROM eval_candidates WHERE id = %s", (cand["id"],)).fetchone()["status"]
+        assert status == "promoted"
+    finally:
+        conn.rollback()
+        with connect() as c:
+            c.execute("DELETE FROM eval_candidates WHERE request_id = %s", (rid,))
+            c.commit()
+
+
+def test_no_cart_is_explained_with_code_relaxations(no_model, conn):
+    evs = chat("black rectangle frames under Rs 100")
+    no_cart = next(e for e in evs if e["type"] == "no_cart")
+    explain = next(e for e in evs if e["type"] == "step" and e["step"] == "EXPLAIN")
+    msg = next(e for e in evs if e["type"] == "message")["text"]
+    assert "worded by code" in explain["summary"] and msg.startswith(no_cart["reason"])
+    assert all(r in msg for r in no_cart["relaxations"])
 
 
 def test_vague_request_asks_one_question(no_model, conn):

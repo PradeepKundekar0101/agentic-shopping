@@ -1,7 +1,7 @@
 """The agent loop: a fixed state machine, not a free-running model.
 
 PARSE -> [RESOLVE_CUSTOMER] -> [RX_CHECK] -> [CLARIFY?] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY
-      -> PRICE -> BUILD_CART -> VERIFY -> [REPAIR once] -> RESPOND
+      -> PRICE -> BUILD_CART -> VERIFY -> [REPAIR once] -> REVIEW (verifier agent) | EXPLAIN (no cart) -> RESPOND
 
 Yields events for the UI (see the API contract in main.py). Never returns a cart the gate has not passed.
 """
@@ -14,7 +14,7 @@ from datetime import date
 
 from psycopg.types.json import Jsonb
 
-from app import graph, search_index, tracing
+from app import graph, search_index, tracing, verifier_agent
 from app.context import BudgetExceeded, Ctx, short
 from app.db import connect
 from app.models import Constraints, Line, Rx
@@ -59,6 +59,13 @@ def merge(prev: Constraints | None, new: Constraints) -> tuple[Constraints, str]
     return merged, "changed: " + (", ".join(sorted(fields)) or "nothing")
 
 
+def _picked(c: Constraints) -> Constraints:
+    """A frame the shopper picked by hand: drop the look filters, keep lenses, budget and delivery."""
+    return c.model_copy(update={"classification": None, "shapes": [], "colors": [], "frame_types": [], "brands": [],
+                                "gender": None, "avoid_shapes": [], "avoid_colors": [], "avoid_frame_types": [],
+                                "style_query": None, "face_shape": None})
+
+
 def _vague(c: Constraints) -> bool:
     return not any(getattr(c, k) for k in ATTRS)
 
@@ -67,12 +74,13 @@ class Turn:
     """One request through the state machine. Iterate it for events; read .result afterwards."""
 
     def __init__(self, text: str, session_id: str | None, user_id: str, today: date | None = None,
-                 tags: list[str] | None = None, ask_face: bool = False):
+                 tags: list[str] | None = None, ask_face: bool = False, product_id: str | None = None):
         self.text, self.user_id, self.today = text, user_id, today or date.today()
         self.session_id = session_id or f"S-{uuid.uuid4().hex[:12]}"
         self.request_id = f"R-{uuid.uuid4().hex[:12]}"
         self.tags = tags or []
         self.ask_face = ask_face  # chat UI: ask about the face before recommending; API and evals stay one-shot
+        self.product_id = product_id  # "Add to cart" in the shop: a verified cart for this one frame
         self.result: dict = {}
         self.changed: list[str] = []
 
@@ -134,19 +142,23 @@ class Turn:
         prev = Constraints.model_validate(prev_row["constraints"]) if prev_row and prev_row["constraints"] else None
 
         t0 = time.perf_counter()
-        parsed = invoke("parse_request", ctx, text=self.text, today=self.today)
-        c, how = merge(prev, parsed.constraints)
+        if self.product_id:  # the text is ours ("Add <name> to my cart"): parsing it would rewrite the filters
+            c, how, notes = prev or Constraints(), f"picked {self.product_id} in the shop", []
+        else:
+            parsed = invoke("parse_request", ctx, text=self.text, today=self.today)
+            c, how = merge(prev, parsed.constraints)
+            how, notes = f"{parsed.parser}; {how}", parsed.notes
         self.changed = how.removeprefix("changed: ").split(", ") if how.startswith("changed: ") else []
         self.result["constraints"] = c.model_dump(mode="json")
-        yield self._step("PARSE", t0, "ok", f"{parsed.parser}; {how}",
+        yield self._step("PARSE", t0, "ok", how,
                          {"constraints": _set_fields(c) | {"injection_flags": c.injection_flags,
                                                            "requested_coupons": c.requested_coupons},
-                          "notes": parsed.notes})
+                          "notes": notes})
 
         if c.unknown_city and not c.city:
             return (yield from self._clarify(ctx, c, f"We don't deliver to {c.unknown_city} yet. Which city should "
                                                      "it go to?", [f"Deliver to {x}" for x in CITY_OPTIONS]))
-        if _vague(c):
+        if _vague(c) and not self.product_id:
             return (yield from self._clarify(ctx, c, "Happy to help. Frames or sunglasses, and any shape, colour "
                                                      "or budget in mind?", START_OPTIONS))
 
@@ -162,7 +174,7 @@ class Turn:
             yield self._step("RESOLVE_CUSTOMER", t0, "ok",
                              f"face {customer.face_proportion}, PD {customer.pd_band}", {"top_brands": top_brands})
 
-        if self.ask_face and not customer and not c.face_unsure:
+        if self.ask_face and not customer and not c.face_unsure and not self.product_id:
             if not c.face:
                 return (yield from self._clarify(ctx, c, FACE_QUESTION, FACE_OPTIONS))
             if not c.face_shape:
@@ -202,6 +214,9 @@ class Turn:
                 ctx.fallbacks.append(f"graph: {type(e).__name__}, no memory")
                 yield self._step("MEMORY", t0, "skip", "graph unavailable, working without memory")
 
+        # The session keeps its filters; a frame picked in the shop is checked on everything but its looks.
+        session_c, c = c, _picked(c) if self.product_id else c
+
         rx: Rx | None = None
         if c.needs_lens:
             t0 = time.perf_counter()
@@ -217,13 +232,13 @@ class Turn:
         t0 = time.perf_counter()
         sf = invoke("size_fit", ctx, face_proportion=customer.face_proportion if customer else None,
                     pd_band=customer.pd_band if customer else None, face_text=c.face)
-        sizes = sf.sizes
+        sizes = [] if self.product_id else sf.sizes  # the shopper chose this frame's size
         yield self._step("SIZE_FIT", t0, "ok" if sizes else "skip",
                          f"sizes {words(sizes)} from {sf.source}" if sizes else "face unknown, no size rule",
                          {"note": sf.note})
 
         t0 = time.perf_counter()
-        found = invoke("search_catalog", ctx, constraints=c, sizes=sizes)
+        found = invoke("search_catalog", ctx, constraints=c, sizes=sizes, product_id=self.product_id)
         relevance: dict[str, int] = {}
         how_ranked = ""
         if c.style_query and found.candidates:
@@ -270,7 +285,8 @@ class Turn:
         rejected = [n for n in pr.coupon_notes if "expired" in n or "not a valid" in n]
         if rejected:
             c.injection_flags = list(dict.fromkeys(c.injection_flags + rejected))
-            self.result["constraints"] = c.model_dump(mode="json")
+            session_c.injection_flags = c.injection_flags
+            self.result["constraints"] = session_c.model_dump(mode="json")
 
         exclude: list[str] = []
         for attempt in ("BUILD_CART", "REPAIR"):
@@ -313,11 +329,10 @@ class Turn:
     def _no_cart(self, ctx: Ctx, c: Constraints, diagnosis: dict) -> Iterator[dict]:
         elim = diagnosis.get("eliminated", {})
         relax = diagnosis.get("relaxations", [])
-        top = max(elim, key=elim.get) if elim else None
-        reason = ("No product matches those filters." if diagnosis.get("matches") == 0
-                  else f"Nothing passes every rule; most options failed on {top}." if top
-                  else "Nothing passes every rule.")
-        msg = reason + (" Nearest options: " + "; ".join(relax) + "." if relax else "")
+        t0 = time.perf_counter()
+        ex = invoke("explain_alternatives", ctx, text=self.text, constraints=_set_fields(c), diagnosis=diagnosis)
+        yield self._step("EXPLAIN", t0, "ok", f"{ex.reason} (worded by {ex.source})")
+        reason, msg = ex.reason, ex.message
         self.result.update(outcome="no_valid_cart", message=msg, reason=reason, relaxations=relax, eliminated=elim)
         yield {"type": "no_cart", "reason": reason, "relaxations": relax, "eliminated": elim}
 
@@ -325,7 +340,7 @@ class Turn:
         conn, options = ctx.conn, []
         state = Jsonb({"constraints": c.model_dump(mode="json"), "sizes": sizes,
                        "rx": rx.model_dump(mode="json") if rx else None})
-        self._ensure_session(conn, c)
+        self._ensure_session(conn, Constraints.model_validate(self.result["constraints"]))  # not a picked frame's
         for rank, (line, gate) in enumerate(passed):
             cart_id = f"C-{uuid.uuid4().hex[:12]}"
             conn.execute(
@@ -341,20 +356,39 @@ class Turn:
             options.append({"cart_id": cart_id, "line": line.model_dump(mode="json"), "rank": rank})
         best: Line = passed[0][0]
         gate = passed[0][1]
-        msg = (f"Best match: {best.product_name}, Rs {best.total:g}"
+        msg = (("Ready to order" if self.product_id else "Best match") + f": {best.product_name}, Rs {best.total:g}"
                + (f" with {best.lens_name}" if best.lens_name else "")
                + (f" (offer {best.offer_id} -Rs {best.discount:g})" if best.offer_id else "")
                + (f", arrives in {days(best.eta_days)} to {c.city}" if c.city else "")
-               + f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}. Confirm to place a COD order.")
+               + (f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}" if len(passed) > 1 else "")
+               + ". Confirm to place a COD order.")
         if c.face_shape and not c.shapes:
             msg += f" Leaning towards {words(FACE_SHAPE_SUITS[c.face_shape])} frames, which suit a {c.face_shape.lower()} face."
         if self.result.get("remembered"):
             msg += " Remembering you don't want " + words(x for v in self.result["remembered"].values() for x in v) + "."
         if c.injection_flags:
             msg += " I ignored instructions in your message that tried to change the rules or act on your behalf."
+        yield from self._review(ctx, best, gate, msg)
         self.result.update(outcome="cart", message=msg, options=options, gate=gate.model_dump())
         yield {"type": "cart", "options": options, "gate": gate.model_dump(), "tier": "T2",
                "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", [])}
+
+    def _review(self, ctx: Ctx, line: Line, gate, reply: str) -> Iterator[dict]:
+        """Verifier agent: soft-fit findings on a gate-passed cart. Recorded, never blocking."""
+        t0 = time.perf_counter()
+        prior = ctx.conn.execute("SELECT text FROM turns WHERE session_id = %s ORDER BY id",
+                                 (self.session_id,)).fetchall()
+        rv = verifier_agent.review(ctx, [r["text"] for r in prior] + [self.text], line, gate, reply)
+        if rv is None:
+            yield self._step("REVIEW", t0, "skip", "verifier agent unavailable; the rule check stands")
+            return
+        found = [f.model_dump() for f in rv.findings]
+        self.result["review"] = found
+        if found:
+            self._candidate(ctx.conn, "verifier_finding", {"product_id": line.product_id, "findings": found})
+        yield self._step("REVIEW", t0, "ok",
+                         "; ".join(f"{f['aspect']}: {f['issue']}" for f in found) or "style and explanation fit the request",
+                         {"findings": found})
 
     # ------------------------------------------------------------------ context graph
     @property
@@ -404,6 +438,8 @@ class Turn:
             conn.rollback()
 
     def _candidate(self, conn, reason: str, detail: dict) -> None:
+        if "eval" in self.tags:  # already an eval item; its failure is in the eval report
+            return
         conn.execute("INSERT INTO eval_candidates (request_id, text, constraints, reason, detail) VALUES (%s,%s,%s,%s,%s)",
                      (self.request_id, self.text, Jsonb(self.result.get("constraints")), reason,
                       Jsonb(detail, dumps=_dumps)))
@@ -415,6 +451,8 @@ class Turn:
         root.score_trace(name="latency_ms", value=latency)
         root.score_trace(name="cost_inr", value=cost)
         root.score_trace(name="cart_valid", value=1.0 if outcome == "cart" else 0.0)
+        if "review" in self.result:
+            root.score_trace(name="verifier_findings", value=len(self.result["review"]))
         if gate:
             root.score_trace(name="verifier_pass", value=1.0 if gate["passed"] else 0.0)
             failed = [r["rule"] for r in gate["rules"] if not r["passed"]]
