@@ -27,8 +27,20 @@ The header badges show which services the backend sees as configured.
 
 ## Shopping agent (Track 04)
 
+```bash
+# New data, one command:
+make all SRC=/path/to/odin_synthetic_customers_real_catalog.csv
+# Already split folder:
+make seed DATA=/path/to/folder && make eval
+```
+
+`SRC` is the raw purchase CSV in the official 48-column format. `make seed SRC=...` checks its header,
+splits it into `DATA` (default `data/generated`, old files replaced), loads Postgres and rebuilds the graph and
+search index, so `make eval`, `make test` and `make api` need no extra arguments afterwards.
+Given both `SRC` and `DATA`, `SRC` wins and is written into `DATA`.
+`TODAY=YYYY-MM-DD` sets the date the practice requests are generated for (default 2026-12-19).
+
 One request in, one verified cart out, then a safe COD order.
-Fresh machine with new data: `make setup && make seed DATA=/path/to/folder && make eval`.
 
 ```
 PARSE -> [RESOLVE_CUSTOMER] -> MEMORY -> [RX_CHECK] -> [CLARIFY] -> SIZE_FIT -> RETRIEVE -> LENS_MATCH -> AVAILABILITY

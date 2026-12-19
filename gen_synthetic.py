@@ -6,6 +6,7 @@ stock, delivery windows, offers, lens options, plus a practice request set.
 
 Usage:
     python3 gen_synthetic.py /path/to/odin_synthetic_customers_real_catalog.csv [out_dir]
+    TODAY=2026-12-19 python3 gen_synthetic.py ...   # the event day the requests are dated from (default below)
 
 Output (default ./data/generated, keep it out of git):
     catalog.csv, customers.csv, purchases.csv
@@ -23,7 +24,10 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 SEED = 42
-TODAY = date(2026, 12, 19)  # event day (Saturday)
+try:
+    TODAY = date.fromisoformat(os.environ.get("TODAY") or "2026-12-19")  # event day (Saturday)
+except ValueError:
+    sys.exit(f"TODAY must be YYYY-MM-DD, got {os.environ['TODAY']!r}")
 rng = random.Random(SEED)
 
 SIZE_ORDER = ["Extra Narrow", "Narrow", "Medium", "Wide", "Extra Wide"]
@@ -47,6 +51,18 @@ CUSTOMER_COLS = [
     "sph_right", "cyl_right", "axis_right", "sph_left", "cyl_left", "axis_left",
     "pd_mm", "pd_band",
 ]
+
+REQUIRED_COLS = PRODUCT_COLS + CUSTOMER_COLS + ["purchase_date"]
+
+
+def check_header(path):
+    """Stop before writing anything if the file is not the official format. Names must match exactly."""
+    with open(path, newline="", encoding="utf-8-sig") as f:  # utf-8-sig strips a BOM
+        header = next(csv.reader(f), [])
+    missing = [c for c in REQUIRED_COLS if c not in header]
+    if missing:
+        sys.exit(f"{path}: missing required columns ({len(missing)}): {', '.join(missing)}")
+
 
 def build_catalog(rows):
     seen = {}
@@ -396,6 +412,7 @@ def main():
         sys.exit(__doc__)
     src = sys.argv[1]
     out = sys.argv[2] if len(sys.argv) > 2 else os.path.join("data", "generated")
+    check_header(src)
     os.makedirs(out, exist_ok=True)
 
     rows = load_rows(src)
