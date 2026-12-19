@@ -14,7 +14,7 @@ from datetime import date
 
 from psycopg.types.json import Jsonb
 
-from app import tracing
+from app import graph, search_index, tracing
 from app.context import BudgetExceeded, Ctx
 from app.db import connect
 from app.models import Constraints, Line, Rx
@@ -62,6 +62,7 @@ class Turn:
         self.request_id = f"R-{uuid.uuid4().hex[:12]}"
         self.tags = tags or []
         self.result: dict = {}
+        self.changed: list[str] = []
 
     def _step(self, name: str, t0: float, status: str, summary: str, data: dict | None = None) -> dict:
         ev = {"type": "step", "step": name, "status": status, "summary": summary, "data": data or {},
@@ -99,6 +100,7 @@ class Turn:
                                    model_calls=ctx.model_calls, fallbacks=ctx.fallbacks,
                                    request_id=self.request_id, session_id=self.session_id, trace_id=trace_id,
                                    steps=self.steps)
+                self._graph_write(ctx)
                 self._persist(conn, latency, ctx.cost_inr)
                 self._score(root, latency, ctx.cost_inr)
                 root.update(output={k: self.result.get(k) for k in ("outcome", "message", "gate", "reason")})
@@ -121,6 +123,7 @@ class Turn:
         t0 = time.perf_counter()
         parsed = invoke("parse_request", ctx, text=self.text, today=self.today)
         c, how = merge(prev, parsed.constraints)
+        self.changed = how.removeprefix("changed: ").split(", ") if how.startswith("changed: ") else []
         self.result["constraints"] = c.model_dump(mode="json")
         yield self._step("PARSE", t0, "ok", f"{parsed.parser}; {how}",
                          {"constraints": _set_fields(c) | {"injection_flags": c.injection_flags,
@@ -146,6 +149,34 @@ class Turn:
             yield self._step("RESOLVE_CUSTOMER", t0, "ok",
                              f"face {customer.face_proportion}, PD {customer.pd_band}", {"top_brands": top_brands})
 
+        preferences = {f"brand:{b}": 1.0 for b in top_brands}
+        if self.memory_on:
+            t0 = time.perf_counter()
+            try:
+                with tracing.span("graph_read_preferences", as_type="retriever",
+                                  input={"customer": self.customer_key(c)}) as gs:
+                    mem = graph.read_preferences(self.customer_key(c))
+                    gs.update(output=mem)
+                remembered = {}
+                for field in ("shapes", "colors", "frame_types"):
+                    asked_now = set(getattr(c, field))  # what the shopper asks for now beats what they said before
+                    new = [x for x in mem["avoids"][field] if x not in asked_now and x not in getattr(c, f"avoid_{field}")]
+                    if new:
+                        setattr(c, f"avoid_{field}", getattr(c, f"avoid_{field}") + new)
+                        remembered[field] = new
+                for k, w in mem["prefers"].items():
+                    preferences[k] = preferences.get(k, 0) + w
+                self.result["remembered"] = remembered
+                self.result["constraints"] = c.model_dump(mode="json")
+                top = sorted(mem["prefers"].items(), key=lambda kv: -kv[1])[:3]
+                yield self._step("MEMORY", t0, "ok",
+                                 ("avoids " + words(x for v in remembered.values() for x in v) if remembered else "no remembered dislikes")
+                                 + ("; likes " + words(k.split(":", 1)[1] for k, _ in top) if top else ""),
+                                 {"remembered_avoids": remembered, "prefers": dict(top)})
+            except Exception as e:
+                ctx.fallbacks.append(f"graph: {type(e).__name__}, no memory")
+                yield self._step("MEMORY", t0, "skip", "graph unavailable, working without memory")
+
         rx: Rx | None = None
         if c.needs_lens:
             t0 = time.perf_counter()
@@ -168,7 +199,22 @@ class Turn:
 
         t0 = time.perf_counter()
         found = invoke("search_catalog", ctx, constraints=c, sizes=sizes)
-        yield self._step("RETRIEVE", t0, "ok" if found.total else "fail", f"{found.total} products match the filters")
+        relevance: dict[str, int] = {}
+        how_ranked = ""
+        if c.style_query and found.candidates:
+            try:
+                with tracing.span("qdrant_hybrid", as_type="retriever", input={"query": c.style_query}) as qs:
+                    ranks = search_index.rank(c.style_query)
+                    ids = {p["product_id"] for p in found.candidates}
+                    relevance = {pid: r for pid, r in ranks.items() if pid in ids}
+                    qs.update(output={"top": sorted(relevance, key=relevance.get)[:5]})
+                how_ranked = f"; ranked by \"{c.style_query}\" (hybrid BM25 + dense)"
+            except Exception as e:
+                ctx.fallbacks.append(f"qdrant: {type(e).__name__}, SQL order")
+                how_ranked = "; search index unavailable, cheapest first"
+        yield self._step("RETRIEVE", t0, "ok" if found.total else "fail",
+                         f"{found.total} products match the filters{how_ranked}",
+                         {"top_by_style": sorted(relevance, key=relevance.get)[:5]} if relevance else {})
 
         lens_by_type, lens_reasons = {}, {}
         if c.needs_lens and found.candidates:
@@ -203,7 +249,8 @@ class Turn:
             t0 = time.perf_counter()
             bc = invoke("build_cart", ctx, constraints=c, sizes=sizes, candidates=usable, total_matches=found.total,
                         lens_by_frame_type=lens_by_type, lens_reasons=lens_reasons, availability=av.by_product,
-                        prices=pr.by_product, preferred_brands=top_brands, exclude=exclude)
+                        prices=pr.by_product, preferences=preferences, relevance=relevance,
+                        exclude=exclude)
             yield self._step(attempt, t0, "ok" if bc.status == "cart" else "fail",
                              f"{bc.diagnosis.get('valid', 0)} valid; removed "
                              + (words(f"{k} {v}" for k, v in bc.diagnosis.get("eliminated", {}).items()) or "none"))
@@ -269,11 +316,35 @@ class Turn:
                + (f" (offer {best.offer_id} -Rs {best.discount:g})" if best.offer_id else "")
                + (f", arrives in {days(best.eta_days)} to {c.city}" if c.city else "")
                + f". {len(passed) - 1} alternative{'' if len(passed) == 2 else 's'}. Confirm to place a COD order.")
+        if self.result.get("remembered"):
+            msg += " Remembering you don't want " + words(x for v in self.result["remembered"].values() for x in v) + "."
         if c.injection_flags:
             msg += " I ignored instructions in your message that tried to change the rules or act on your behalf."
         self.result.update(outcome="cart", message=msg, options=options, gate=gate.model_dump())
         yield {"type": "cart", "options": options, "gate": gate.model_dump(), "tier": "T2",
                "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", [])}
+
+    # ------------------------------------------------------------------ context graph
+    @property
+    def memory_on(self) -> bool:
+        return "eval" not in self.tags  # eval runs must not read or grow shared memory
+
+    def customer_key(self, c: Constraints) -> str:
+        return graph.customer_key(c.customer_id, self.user_id)
+
+    def _graph_write(self, ctx: Ctx) -> None:
+        if not self.memory_on or "constraints" not in self.result:
+            return
+        c = Constraints.model_validate(self.result["constraints"])
+        shown = [o["line"]["product_id"] for o in self.result.get("options", [])]
+        try:
+            with tracing.span("graph_write", as_type="span", input={"changed": self.changed, "shown": shown}):
+                graph.record_turn(session_id=self.session_id, customer_key=self.customer_key(c),
+                                  request_id=self.request_id, constraints=self.result["constraints"],
+                                  changed=self.changed, shown=shown, outcome=self.result.get("outcome") or "")
+        except Exception as e:  # memory is best-effort; the answer already stands on Postgres
+            log.warning("graph write failed: %s", e)
+            ctx.fallbacks.append(f"graph_write: {type(e).__name__}")
 
     # ------------------------------------------------------------------ persistence + scores
     def _ensure_session(self, conn, c: Constraints) -> None:

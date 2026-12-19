@@ -5,6 +5,7 @@ import queue
 import threading
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import uuid
 from collections import defaultdict, deque
 from datetime import date
@@ -19,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from app import guard, policy, tracing  # noqa: E402
+from app import graph, guard, policy, search_index, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
 from app.db import connect  # noqa: E402
@@ -32,7 +33,14 @@ from app.verifier import verify  # noqa: E402
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="Vision Hack - Agentic Shopping API")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Load the embedding models in the background so the first style query does not pay for it.
+    threading.Thread(target=search_index.warm_up, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Vision Hack - Agentic Shopping API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000").split(","),
@@ -174,6 +182,18 @@ def _next_best(conn, cart_id: str, today: date) -> dict | None:
     return None
 
 
+def _remember_choice(conn, cart_id: str, session_id: str, user: str) -> None:
+    """Best-effort: the order is already placed in Postgres; the graph only learns the preference."""
+    try:
+        row = conn.execute("""SELECT ci.product_id, c.constraints->'constraints'->>'customer_id' AS customer_id
+                                FROM cart_items ci JOIN carts c USING (cart_id) WHERE cart_id = %s""",
+                           (cart_id,)).fetchone()
+        graph.record_choice(session_id=session_id, customer_key=graph.customer_key(row["customer_id"], user),
+                            product_id=row["product_id"])
+    except Exception:
+        log.warning("could not record the choice in the graph", exc_info=True)
+
+
 @app.post("/v1/cart/{cart_id}/confirm")
 def confirm(cart_id: str, body: ConfirmIn, user: User):
     today = date.today()
@@ -236,6 +256,8 @@ def confirm(cart_id: str, body: ConfirmIn, user: User):
                 ctx.grants.add(("reserve_and_order", cart_id))
                 out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=body.idempotency_key)
                 root.update(output=out.model_dump())
+                if out.status == "placed":
+                    _remember_choice(conn, cart_id, cart["session_id"], user)
                 if out.status in ("placed", "already_placed"):
                     return {"status": out.status, "order_id": out.order_id, "policy": pol,
                             "message": f"Order {out.order_id} placed, cash on delivery."}

@@ -10,10 +10,10 @@ def product(pid, price, brand="Lenskart"):
             "frame_type": "Full Rim", "frame_color": "Black", "frame_size": "Medium", "frame_price": price}
 
 
-def make(c, prods, slots, prefs=()):
+def make(c, prods, slots, prefs=(), relevance=None):
     prices = {p["product_id"]: Priced(subtotal=p["frame_price"], total=p["frame_price"]) for p in prods}
     return Input(constraints=c, candidates=prods, total_matches=len(prods), availability=slots, prices=prices,
-                 preferred_brands=list(prefs))
+                 preferences={f"brand:{b}": 1.0 for b in prefs}, relevance=relevance or {})
 
 
 def test_picks_cheapest_valid_and_alternatives():
@@ -37,3 +37,10 @@ def test_preferred_brand_ranks_first():
     prods = [product("A", 900), product("B", 1200, brand="Vincent Chase")]
     slots = {k: Slot(warehouse_id="WH-BOM", qty=1) for k in "AB"}
     assert run(make(c, prods, slots, prefs=["Vincent Chase"]), None).lines[0].product_id == "B"
+
+
+def test_style_relevance_beats_price():
+    c = Constraints()
+    prods = [product("A", 900), product("B", 1200)]
+    slots = {k: Slot(warehouse_id="WH-BOM", qty=1) for k in "AB"}
+    assert run(make(c, prods, slots, relevance={"B": 0, "A": 7}), None).lines[0].product_id == "B"

@@ -37,3 +37,15 @@ def conn():
     with connect() as c:
         yield c
         c.rollback()
+
+
+@pytest.fixture(autouse=True)
+def no_shared_memory(request, monkeypatch):
+    """Tests never touch the shared graph memory, except tests marked `real_graph` (they use a throwaway user)."""
+    if request.node.get_closest_marker("real_graph"):
+        return
+    import app.graph as g
+
+    monkeypatch.setattr(g, "read_preferences", lambda key: {"prefers": {}, "avoids": {"shapes": [], "colors": [], "frame_types": []}})
+    monkeypatch.setattr(g, "record_turn", lambda **_: None)
+    monkeypatch.setattr(g, "record_choice", lambda **_: None)

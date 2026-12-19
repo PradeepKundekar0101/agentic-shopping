@@ -73,8 +73,19 @@ def run(inp: Input, ctx: Ctx) -> Output:
             lens_price=float(lens["price"]) if lens else 0.0, warehouse_id=slot.warehouse_id,
             eta_days=slot.eta_days, offer_id=price.offer_id, discount=price.discount, total=price.total,
             reasons=reasons))
-    pref = [b.lower() for b in inp.preferred_brands]
-    lines.sort(key=lambda l: (not any((l.brand_name or "").lower().startswith(b) for b in pref), l.total,
+    def liking(l: Line) -> float:
+        score = 0.0
+        for key, w in inp.preferences.items():
+            kind, name = key.split(":", 1)
+            name = name.lower()
+            if (kind == "brand" and (l.brand_name or "").lower().startswith(name)
+                    or kind == "shape" and (l.frame_shape or "").lower() == name
+                    or kind == "color" and name in (l.frame_color or "").lower().split()):
+                score += w
+        return score
+
+    # Style words the shopper typed now come first, then remembered likes, then price and speed.
+    lines.sort(key=lambda l: (inp.relevance.get(l.product_id, len(inp.relevance)), -liking(l), l.total,
                               l.eta_days if l.eta_days is not None else 99, l.product_id))
     if lines:
         return Output(status="cart", lines=lines[: 1 + inp.alternatives],

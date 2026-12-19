@@ -16,7 +16,8 @@ class Input(BaseModel):
     lens_reasons: dict[str, str] = {}
     availability: dict[str, Slot]
     prices: dict[str, Priced]
-    preferred_brands: list[str] = []
+    preferences: dict[str, float] = {}   # "brand:X" / "color:Y" / "shape:Z" -> weight (history + graph memory)
+    relevance: dict[str, int] = {}       # product_id -> rank from hybrid search (0 = best); empty = no style words
     exclude: list[str] = []          # products a previous verify pass rejected
     alternatives: int = 2
 
