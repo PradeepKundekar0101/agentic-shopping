@@ -12,6 +12,9 @@ type ShopState = {
   /** Small screens: the chat covers the shop, so it opens and closes. */
   chatOpen: boolean;
   setChatOpen: (open: boolean) => void;
+  /** Large screens: the chat can take over the whole window. */
+  chatFull: boolean;
+  setChatFull: (full: boolean) => void;
 };
 
 const Ctx = createContext<ShopState | null>(null);
@@ -23,7 +26,10 @@ export function ShopStateProvider({ children }: { children: React.ReactNode }) {
     [],
   );
   const [chatOpen, setChatOpen] = useState(false);
-  return <Ctx.Provider value={{ picks, setPicks, chatOpen, setChatOpen }}>{children}</Ctx.Provider>;
+  const [chatFull, setChatFull] = useState(false);
+  return (
+    <Ctx.Provider value={{ picks, setPicks, chatOpen, setChatOpen, chatFull, setChatFull }}>{children}</Ctx.Provider>
+  );
 }
 
 export function useShopState() {

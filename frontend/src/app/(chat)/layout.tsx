@@ -37,12 +37,19 @@ export default function ChatLayout({ children }: { children: React.ReactNode }) 
 /** The assistant on the right. On small screens it covers the shop and opens on demand; it is never unmounted,
  * so a reply keeps streaming while the shopper browses. */
 function ChatPanel() {
-  const { chatOpen } = useShopState();
+  const { chatOpen, chatFull, setChatFull } = useShopState();
+  useEffect(() => {
+    if (!chatFull) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setChatFull(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chatFull, setChatFull]);
   return (
     <aside
       aria-label="Assistant"
       className={cn(
-        "fixed inset-0 z-40 bg-white lg:static lg:z-auto lg:flex lg:w-[420px] lg:shrink-0 lg:flex-col lg:border-l-[0.5px] lg:border-lk-border",
+        "fixed inset-0 z-40 bg-white lg:flex lg:flex-col",
+        chatFull ? "lg:z-50" : "lg:static lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l-[0.5px] lg:border-lk-border",
         chatOpen ? "flex flex-col" : "hidden",
       )}
     >

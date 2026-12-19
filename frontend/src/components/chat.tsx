@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ArrowUp, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Maximize2, Minimize2, Square, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -148,7 +148,7 @@ export function Chat() {
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions }); // shared with the sidebar
   const shown = [...(history.data?.turns.map(fromStored) ?? []), ...turns];
   const lastTurn = turns[turns.length - 1];
-  const { setPicks, setChatOpen, chatOpen } = useShopState(); // chatOpen: a hidden panel cannot scroll
+  const { setPicks, setChatOpen, chatOpen, chatFull, setChatFull } = useShopState(); // chatOpen: a hidden panel cannot scroll
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -171,6 +171,15 @@ export function Chat() {
         </div>
         <button
           type="button"
+          aria-label={chatFull ? "Exit full screen" : "Full screen"}
+          title={chatFull ? "Exit full screen (Esc)" : "Full screen"}
+          onClick={() => setChatFull(!chatFull)}
+          className="hidden size-8 items-center justify-center rounded-md text-lk-muted hover:bg-lk-bg-muted lg:flex"
+        >
+          {chatFull ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+        </button>
+        <button
+          type="button"
           aria-label="Back to the shop"
           onClick={() => setChatOpen(false)}
           className="flex size-8 items-center justify-center rounded-md text-lk-muted hover:bg-lk-bg-muted lg:hidden"
@@ -180,7 +189,7 @@ export function Chat() {
       </header>
 
       {empty ? (
-        <div className="flex flex-1 flex-col justify-end gap-5 px-4 pb-4">
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-5 px-4 pb-4">
           <div className="flex flex-col gap-1.5">
             <h2 className="font-heading text-2xl font-semibold text-lk-strong">Find your next pair</h2>
             <p className="text-sm text-lk-muted">
@@ -203,7 +212,7 @@ export function Chat() {
       ) : (
         <>
           <div className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
-            <div className="flex w-full flex-col gap-6 px-4 py-6">
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
               {history.isPending && history.fetchStatus === "fetching" && (
                 <p className="flex items-center gap-2 text-xs text-lk-faint">
                   <Spinner /> Loading conversation
@@ -233,7 +242,7 @@ export function Chat() {
             </div>
           </div>
           <div className="shrink-0 pb-4">
-            <div className="w-full px-4">
+            <div className="mx-auto w-full max-w-3xl px-4">
               <Composer
                 value={draft}
                 onChange={setDraft}
@@ -290,12 +299,13 @@ function TurnView({
 }
 
 function PicksNote({ count }: { count: number }) {
-  const { setChatOpen } = useShopState();
+  const { setChatOpen, setChatFull } = useShopState();
   return (
     <button
       type="button"
       onClick={() => {
         setChatOpen(false);
+        setChatFull(false);
         document.getElementById("assistant-picks")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }}
       className="flex items-center gap-1.5 self-start rounded-md text-xs font-medium text-lk-indigo underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-lk-indigo-border focus-visible:outline-none"
