@@ -102,8 +102,10 @@ def rules_extract(text: str) -> Extraction:
                      v["shapes"])
     e.frame_types = _snap([g for g in grams if g in ("rimless", "half rim", "full rim")], v["frame_types"])
     color_words = re.findall(r"[a-z]+", re.sub(r"blue[\s-]?(cut|light)", " ", raw))
+    known = [c.lower() for c in v["colors"]]
+    # a short word must be a colour exactly: "pin" (a pincode) is not "pink", "re" is not "red"
     e.colors = [HINGLISH.get(w, w) for w in color_words
-                if get_close_matches(HINGLISH.get(w, w), [c.lower() for c in v["colors"]], cutoff=0.85)]
+                if HINGLISH.get(w, w) in known or len(w) >= 4 and get_close_matches(HINGLISH.get(w, w), known, cutoff=0.85)]
     if re.search(r"\b(women|woman|female|girls?|her)\b", " ".join(words)):
         e.gender = "Women"
     elif re.search(r"\b(men|man|male|boys?|his)\b", " ".join(words)):

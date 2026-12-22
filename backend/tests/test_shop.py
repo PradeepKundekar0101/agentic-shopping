@@ -148,3 +148,9 @@ def test_a_bare_yes_does_not_answer_the_power_question():
     sid = _power_question()
     q = next(e for e in _chat("yes", sid) if e["type"] in ("cart", "no_cart", "clarify"))
     assert q["type"] == "clarify" and "power" in q["question"].lower()
+
+
+def test_a_pincode_word_is_not_a_colour():
+    from app.skills.parse_request.handler import rules_extract
+
+    assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
