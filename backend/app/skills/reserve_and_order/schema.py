@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 class Input(BaseModel):
     cart_id: str
     idempotency_key: str = Field(min_length=8, max_length=200)
+    delivery_address: dict | None = None  # saved with the order as it is now, with its city and delivery days
 
 
 class Output(BaseModel):

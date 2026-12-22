@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, ThumbsDown, ThumbsUp, TriangleAlert } from "lucide-react";
+import { addDays, format } from "date-fns";
 import { Fragment, useRef, useState } from "react";
 import {
   AlertDialog,
@@ -22,6 +23,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { AddressCard, AddressForm, addressOf, useProfile } from "@/components/profile";
 import { useShopState } from "@/components/shop-state";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -94,7 +96,7 @@ function ProductCard({ option, best }: { option: CartOption; best?: boolean }) {
         </p>
         <div className="mt-auto flex flex-col gap-2 pt-3">
           <ProductDetails option={option} best={best} confirm={confirm} />
-          <ConfirmButton confirm={confirm} />
+          <ConfirmButton confirm={confirm} cartId={option.cart_id} />
         </div>
       </div>
       <OrderConfirmDialog option={option} confirm={confirm} />
@@ -102,60 +104,161 @@ function ProductCard({ option, best }: { option: CartOption; best?: boolean }) {
   );
 }
 
-/** Opens when the shopper asks in chat to buy this frame. Placing still takes their tap here, and it shares the
- * card's order state, so the card and the dialog can never place two orders. */
+/** The order review: what the shopper is buying, why it suits them, what it costs and where it goes. Every order
+ * is placed from here, by the shopper's tap. It shares the card's order state, so the two can never place two
+ * orders. Opens from the card's button or when the shopper asks in chat to buy this frame. */
 function OrderConfirmDialog({ option, confirm }: { option: CartOption; confirm: Confirm }) {
   const { confirmCartId, setConfirmCartId } = useShopState();
+  const open = confirmCartId === option.cart_id;
   const { line } = option;
+  const profile = useProfile();
+  const address = addressOf(profile.data);
+  const [changing, setChanging] = useState(false);
+  const eta = useQuery({
+    queryKey: ["eta", option.cart_id, address?.city],
+    queryFn: () => api.cartEta(option.cart_id, address!.city),
+    enabled: open && !!address,
+  });
+  const days = eta.data?.eta_days ?? null;
   const status = confirm.data?.status;
-  const done = status === "placed" || status === "already_placed" || status === "review";
+  const placed = status === "placed" || status === "already_placed";
+  const done = placed || status === "review";
   const warned = status === "warning";
+  const editing = changing || (!address && !profile.isPending);
+  const reasons = whyPicked(line).filter((r) => !r.startsWith("Arrives")); // delivery has its own section
+  const details = [line.frame_shape, line.frame_color, line.frame_size && `${line.frame_size} size`, line.frame_type]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
-    <AlertDialog open={confirmCartId === option.cart_id} onOpenChange={(open) => !open && setConfirmCartId(null)}>
-      <AlertDialogContent className="gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-md">
-        <div className="flex aspect-[5/2] items-center justify-center border-b-[0.5px] border-lk-border bg-white">
-          {line.image_url && (
-            // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
-            <img src={line.image_url} alt="" className="size-full object-contain" />
+    <AlertDialog
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) setConfirmCartId(null);
+        setChanging(false);
+      }}
+    >
+      <AlertDialogContent className="max-h-[92svh] gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-lg">
+        <AlertDialogHeader className="gap-0.5 border-b-[0.5px] border-lk-border px-5 pt-5 pb-4 text-left sm:place-items-start">
+          <AlertDialogTitle className="font-heading text-xl font-semibold text-lk-strong">
+            {placed ? "Order placed" : status === "review" ? "Sent for review" : "Review your order"}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-xs text-lk-muted">
+            {done ? confirm.data!.message : "Check the frame and where it goes, then place it. You pay when it arrives."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+
+        <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 py-5">
+          <section className="flex gap-4">
+            <div className="flex aspect-[2/1] w-32 shrink-0 items-center justify-center rounded-md border-[0.5px] border-lk-border bg-white">
+              {line.image_url && (
+                // eslint-disable-next-line @next/next/no-img-element -- remote catalog image
+                <img src={line.image_url} alt="" className="size-full object-contain" />
+              )}
+            </div>
+            <div className="flex min-w-0 flex-col gap-0.5">
+              {line.brand_name && (
+                <span className="text-[11px] font-medium tracking-wider text-lk-faint uppercase">{line.brand_name}</span>
+              )}
+              <h3 className="text-sm leading-5 font-semibold text-lk-strong">{line.product_name}</h3>
+              <p className="text-xs text-lk-muted">{details}</p>
+              <p className="text-xs text-lk-text">
+                {line.lens_id ? `With ${line.lens_name ?? "prescription"} lenses` : "Frame only, no lenses"}
+              </p>
+            </div>
+          </section>
+
+          {!done && reasons.length > 0 && (
+            <section className="flex flex-col gap-1.5">
+              <h4 className="text-xs font-medium tracking-wider text-lk-faint uppercase">Why it suits you</h4>
+              <ul className="grid gap-1 text-sm text-lk-ink sm:grid-cols-2">
+                {reasons.map((why) => (
+                  <li key={why} className="flex items-start gap-1.5">
+                    <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-lk-green" />
+                    <span>{why}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
-        </div>
-        <div className="flex flex-col gap-4 p-5">
-          <AlertDialogHeader className="gap-1 text-left sm:place-items-start">
-            <AlertDialogTitle className="text-lg font-semibold text-lk-strong">
-              {done ? (status === "review" ? "Sent for review" : "Order placed") : "Place this order?"}
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-sm text-lk-text">{line.product_name}</AlertDialogDescription>
-          </AlertDialogHeader>
 
           {!done && (
-            <>
-              <dl className="flex flex-col gap-1.5 text-sm">
-                <Row label="Frame" value={rupees(line.frame_price)} />
-                {line.lens_id && <Row label={line.lens_name ?? "Lenses"} value={rupees(line.lens_price)} />}
-                {line.offer_id && (
-                  <Row label={`Offer ${line.offer_id}`} value={`−${rupees(line.discount)}`} className="text-lk-green" />
+            <dl className="flex flex-col gap-1.5 text-sm">
+              <Row label="Frame" value={rupees(line.frame_price)} />
+              {line.lens_id && <Row label={line.lens_name ?? "Lenses"} value={rupees(line.lens_price)} />}
+              {line.offer_id && (
+                <Row label={`Offer ${line.offer_id}`} value={`−${rupees(line.discount)}`} className="text-lk-green" />
+              )}
+              <Row label="You pay on delivery" value={rupees(line.total)} strong />
+            </dl>
+          )}
+
+          {!done && (
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-medium tracking-wider text-lk-faint uppercase">
+                  {address ? "Deliver to" : "Where should we deliver it?"}
+                </h4>
+                {address && !editing && (
+                  <button
+                    type="button"
+                    onClick={() => setChanging(true)}
+                    className="text-sm font-medium text-lk-indigo underline-offset-4 hover:underline"
+                  >
+                    Change
+                  </button>
                 )}
-                <Row label="You pay on delivery" value={rupees(line.total)} strong />
-              </dl>
-              <p className="text-xs text-lk-muted">
-                Cash on delivery
-                {line.eta_days != null && `, ${arrives(line.eta_days)}`}. Stock, price and the offer are checked again
-                before the order is placed.
-              </p>
-            </>
+              </div>
+              {profile.isPending ? (
+                <p className="flex items-center gap-2 text-sm text-lk-faint">
+                  <Spinner /> Loading your address
+                </p>
+              ) : editing ? (
+                <AddressForm
+                  profile={profile.data}
+                  submitLabel="Deliver here"
+                  onSaved={() => {
+                    setChanging(false);
+                    confirm.reset(); // a new address answers "add your address" and "arrives too late"
+                  }}
+                  onCancel={address ? () => setChanging(false) : undefined}
+                />
+              ) : (
+                address && <AddressCard address={address} />
+              )}
+            </section>
+          )}
+
+          {!done && address && !editing && (
+            <p className="rounded-lg bg-lk-indigo-soft px-3.5 py-3 text-sm leading-6 text-lk-ink">
+              <strong className="font-semibold">{line.product_name}</strong> will be delivered to{" "}
+              <strong className="font-semibold">{address.full_name}</strong> at {address.line}, {address.city}{" "}
+              {address.pincode}
+              {days != null ? (
+                <>
+                  {" "}
+                  by <strong className="font-semibold">{format(addDays(new Date(), days), "EEEE, d MMMM")}</strong> (
+                  {arrives(days)})
+                </>
+              ) : eta.isPending ? (
+                ""
+              ) : (
+                " (we can't deliver this frame there yet)"
+              )}
+              . Pay <strong className="font-semibold">{rupees(line.total)}</strong> in cash when it arrives.
+            </p>
           )}
 
           {warned && <Warning message={confirm.data!.message} className="text-sm" />}
-          {confirm.data && !warned && (
-            <p
-              role="status"
-              className={cn(
-                "flex items-start gap-2 text-sm",
-                status === "placed" || status === "already_placed" ? "text-lk-green" : done ? "text-lk-orange" : "text-lk-red",
-              )}
-            >
-              {(status === "placed" || status === "already_placed") && <Check className="mt-0.5 size-4 shrink-0" />}
+          {confirm.data && !warned && !done && (
+            <p role="status" className="text-sm text-lk-red">
               {confirm.data.message}
+            </p>
+          )}
+          {placed && (
+            <p role="status" className="flex items-start gap-2 text-sm text-lk-green">
+              <Check className="mt-0.5 size-4 shrink-0" />
+              Your order is confirmed. Keep {rupees(line.total)} ready in cash for the delivery.
             </p>
           )}
           {confirm.error && (
@@ -167,7 +270,11 @@ function OrderConfirmDialog({ option, confirm }: { option: CartOption; confirm: 
         <AlertDialogFooter className="mx-0 mb-0 border-t-[0.5px] border-lk-border bg-white px-5 py-4">
           <AlertDialogCancel className="h-9">{done ? "Done" : "Not now"}</AlertDialogCancel>
           {!done && (
-            <Button className="h-9 font-semibold" disabled={confirm.isPending} onClick={() => confirm.mutate(warned)}>
+            <Button
+              className="h-9 font-semibold"
+              disabled={confirm.isPending || !address || editing || days == null}
+              onClick={() => confirm.mutate(warned)}
+            >
               {confirm.isPending && <Spinner />}
               {warned ? "Place order anyway" : "Place COD order"} · {rupees(line.total)}
             </Button>
@@ -364,7 +471,7 @@ function ProductDetails({ option, best, confirm }: { option: CartOption; best?: 
           )}
         </>
       }
-      footer={<ConfirmButton confirm={confirm} />}
+      footer={(close) => <ConfirmButton confirm={confirm} cartId={option.cart_id} onOpen={close} />}
     >
       <Section title="Price">
         <dl className="flex flex-col gap-1.5 text-sm">
@@ -429,7 +536,9 @@ function Row({
   );
 }
 
-function ConfirmButton({ confirm }: { confirm: Confirm }) {
+/** Opens the order review; shows the outcome once the order is placed or sent for review. */
+function ConfirmButton({ confirm, cartId, onOpen }: { confirm: Confirm; cartId: string; onOpen?: () => void }) {
+  const { setConfirmCartId } = useShopState();
   const status = confirm.data?.status;
   const warned = status === "warning";
   const label =
@@ -451,7 +560,10 @@ function ConfirmButton({ confirm }: { confirm: Confirm }) {
           final && (status === "review" ? "bg-lk-orange" : "bg-lk-green"),
         )}
         disabled={confirm.isPending || final}
-        onClick={() => confirm.mutate(warned)}
+        onClick={() => {
+          onOpen?.(); // a drawer steps aside for the review
+          setConfirmCartId(cartId);
+        }}
       >
         {confirm.isPending ? <Spinner /> : final && <Check />}
         {label}

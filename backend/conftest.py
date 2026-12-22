@@ -62,3 +62,17 @@ def fresh_rate_limit():
     yield
     if "app.main" in sys.modules:
         sys.modules["app.main"]._hits.clear()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def dev_has_an_address():
+    """Orders need a delivery address: the shared test shopper "dev" has one."""
+    if not os.getenv("DATABASE_URL"):
+        return
+    from app import profile
+    from app.db import connect
+
+    with connect() as c:
+        profile.save(c, "dev", {"full_name": "Dev Shopper", "phone": "9876543210", "line": "12 MG Road, Indiranagar",
+                                "city": "Bengaluru", "pincode": "560038"}, source="shopper")
+        c.commit()

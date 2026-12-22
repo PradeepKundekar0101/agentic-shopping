@@ -156,7 +156,9 @@ export type TraceInfo = {
 
 export type ConfirmResult = {
   /** warning: the guard model thinks it may not match the request; the shopper can still order it. */
-  status: "placed" | "already_placed" | "out_of_stock" | "review" | "blocked" | "warning";
+  /** need_address: no complete delivery address yet; late: the address's city misses the asked-for date. */
+  status: "placed" | "already_placed" | "out_of_stock" | "review" | "blocked" | "warning" | "need_address" | "late";
+  delivery?: DeliveryAddress & { eta_days: number };
   order_id?: string;
   message: string;
   policy: {
@@ -353,6 +355,10 @@ export const api = {
   profile: () => request<Profile>("/v1/profile"),
   saveProfile: (address: DeliveryAddress) =>
     request<Profile>("/v1/profile", { ...json(address), method: "PUT" }),
+  cartEta: (cartId: string, city: string) =>
+    request<{ city: string | null; eta_days: number | null }>(
+      `/v1/cart/${encodeURIComponent(cartId)}/eta?city=${encodeURIComponent(city)}`,
+    ),
   catalog: (sessionId: string | null, offset: number) =>
     request<CatalogPage>(
       `/v1/catalog?limit=24&offset=${offset}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`,

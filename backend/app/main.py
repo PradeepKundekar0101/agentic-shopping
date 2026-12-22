@@ -22,12 +22,13 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pydantic import BaseModel, EmailStr, Field, field_validator  # noqa: E402
 
-from app import auth, face, graph, guard, policy, profile, search_index, tracing  # noqa: E402
+from app import auth, checkout, face, graph, guard, policy, profile, search_index, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
 from app.db import connect, vocab  # noqa: E402
 from app.models import Classification, Constraints, Line, Rx  # noqa: E402
 from app.orchestrator import Turn  # noqa: E402
+from app.rules import days  # noqa: E402
 from app.skills import invoke, manifest  # noqa: E402
 from app.streaming import sse_response  # noqa: E402
 from app.verifier import verify  # noqa: E402
@@ -365,6 +366,17 @@ def put_profile(body: ProfileIn, user: User):
         return _profile_out(conn, user)
 
 
+@app.get("/v1/cart/{cart_id}/eta")
+def cart_eta(cart_id: str, city: str, user: User):
+    """Delivery time of this cart to an address's city, for the order review before confirming."""
+    with connect() as conn:
+        cart = conn.execute("SELECT user_id FROM carts WHERE cart_id = %s", (cart_id,)).fetchone()
+        if not cart or cart["user_id"] != user:
+            raise HTTPException(404, "No such cart")
+        served = profile.city(city)
+        return {"city": served, "eta_days": checkout.eta_to(conn, cart_id, served) if served else None}
+
+
 # ---------------------------------------------------------------- confirm (HITL for T2)
 class ConfirmIn(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=200)
@@ -372,131 +384,13 @@ class ConfirmIn(BaseModel):
     accept_warning: bool = False
 
 
-def _cart_line(conn, cart_id: str) -> Line | None:
-    r = conn.execute(
-        """SELECT ci.*, c.offer_id, c.discount::float AS discount, c.total::float AS total, p.product_name, p.brand_name,
-                  p.frame_shape, p.frame_type, p.frame_color, p.frame_size, p.image_url, l.name AS lens_name
-             FROM cart_items ci JOIN carts c USING (cart_id) JOIN catalog p USING (product_id)
-             LEFT JOIN lenses l USING (lens_id) WHERE ci.cart_id = %s""", (cart_id,)).fetchone()
-    if not r:
-        return None
-    return Line(product_id=r["product_id"], product_name=r["product_name"], brand_name=r["brand_name"],
-                frame_shape=r["frame_shape"], frame_type=r["frame_type"], frame_color=r["frame_color"],
-                frame_size=r["frame_size"], image_url=r["image_url"], frame_price=float(r["frame_price"]),
-                lens_id=r["lens_id"], lens_name=r["lens_name"], lens_price=float(r["lens_price"]),
-                warehouse_id=r["warehouse_id"], eta_days=r["eta_days"], offer_id=r["offer_id"],
-                discount=r["discount"], total=r["total"])
-
-
-def _next_best(conn, cart_id: str, today: date) -> dict | None:
-    """The next option from the same request that still passes the gate on fresh data."""
-    rows = conn.execute(
-        """SELECT o.cart_id, o.constraints FROM carts o JOIN carts c ON c.request_id = o.request_id
-            WHERE c.cart_id = %s AND o.cart_id <> c.cart_id AND o.status = 'open' ORDER BY o.created_at""",
-        (cart_id,)).fetchall()
-    for r in rows:
-        line = _cart_line(conn, r["cart_id"])
-        state = r["constraints"]
-        rx = Rx.model_validate(state["rx"]) if state.get("rx") else None
-        if line and verify(conn, Constraints.model_validate(state["constraints"]), state.get("sizes") or [], rx,
-                           line, today).passed:
-            return {"cart_id": r["cart_id"], "line": line.model_dump(mode="json")}
-    return None
-
-
-def _remember_choice(conn, cart_id: str, session_id: str, user: str) -> None:
-    """Best-effort: the order is already placed in Postgres; the graph only learns the preference."""
-    try:
-        row = conn.execute("""SELECT ci.product_id, c.constraints->'constraints'->>'customer_id' AS customer_id
-                                FROM cart_items ci JOIN carts c USING (cart_id) WHERE cart_id = %s""",
-                           (cart_id,)).fetchone()
-        graph.record_choice(session_id=session_id, customer_key=graph.customer_key(row["customer_id"], user),
-                            product_id=row["product_id"])
-    except Exception:
-        log.warning("could not record the choice in the graph", exc_info=True)
-
-
 @app.post("/v1/cart/{cart_id}/confirm")
 def confirm(cart_id: str, body: ConfirmIn, user: User):
-    today = date.today()
-    request_id = f"R-{uuid.uuid4().hex[:12]}"
     with connect() as conn:
-        cart = conn.execute("SELECT session_id, user_id FROM carts WHERE cart_id = %s", (cart_id,)).fetchone()
-        if not cart or cart["user_id"] != user:
-            raise HTTPException(404, "No such cart")
-        done = conn.execute("SELECT order_id FROM orders WHERE idempotency_key = %s AND cart_id = %s",
-                            (body.idempotency_key, cart_id)).fetchone()
-        if done:  # retry or double click: same answer, nothing placed twice
-            return {"status": "already_placed", "order_id": done["order_id"], "message": "Order already placed.",
-                    "policy": None}
-        ctx = Ctx(conn=conn, today=today, request_id=request_id, session_id=cart["session_id"], user_id=user)
-        with tracing.trace("confirm_order", session_id=cart["session_id"], user_id=user, request_id=request_id,
-                           tags=["confirm"], input={"cart_id": cart_id}) as root:
-            with tracing.span("policy_engine", as_type="guardrail", input={"cart_id": cart_id}) as s:
-                d = policy.check_order(conn, cart_id, user, body.idempotency_key, today)
-                s.update(output=d.model_dump())
-            policy.audit(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
-                         actor="policy_engine", action="reserve_and_order", d=d, extra={"cart_id": cart_id})
-            root.score_trace(name="guard_decision", value=d.decision, data_type="CATEGORICAL")
-            pol = d.model_dump()
-            if d.decision == "escalate":
-                rid = policy.send_to_review(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
-                                            action={"action": "reserve_and_order", "cart_id": cart_id}, d=d)
-                conn.execute("UPDATE carts SET status = 'review' WHERE cart_id = %s", (cart_id,))
-                conn.commit()
-                return {"status": "review", "message": f"Sent to a human for review (#{rid}): {d.reason}.",
-                        "policy": pol}
-            if d.decision == "block" and not d.out_of_stock:
-                conn.commit()
-                return {"status": "blocked", "message": f"Not placed: {d.reason}.", "policy": pol}
-            if d.decision == "allow":
-                # Layer 2: the independent guard model. Policy and guard must both allow.
-                verdict, seen = guard.review(ctx, cart_id)
-                d = d.model_copy(update={"checks": [*d.checks, policy.Check(
-                    check="guard_model", passed=verdict.decision == "allow", detail=verdict.reason)]})
-                pol = d.model_dump()
-                if verdict.decision != "allow":
-                    d = d.model_copy(update={"decision": verdict.decision,
-                                             "tier": "T3" if verdict.decision == "escalate" else "T2",
-                                             "reason": f"guard model: {verdict.reason}"})
-                    pol = d.model_dump()
-                policy.audit(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
-                             actor="guard_model", action="reserve_and_order", d=d,
-                             extra={"cart_id": cart_id, "verdict": verdict.model_dump(), "saw": seen})
-                root.score_trace(name="guard_model", value=verdict.decision, data_type="CATEGORICAL")
-                if verdict.decision == "escalate":
-                    rid = policy.send_to_review(conn, session_id=cart["session_id"], user_id=user,
-                                                request_id=request_id,
-                                                action={"action": "reserve_and_order", "cart_id": cart_id}, d=d)
-                    conn.execute("UPDATE carts SET status = 'review' WHERE cart_id = %s", (cart_id,))
-                    conn.commit()
-                    return {"status": "review", "policy": pol,
-                            "message": f"Sent to a human for review (#{rid}): {verdict.reason}"}
-                if verdict.decision == "block":
-                    if not body.accept_warning:  # a judgment call, not a rule: the shopper decides, once warned
-                        conn.commit()
-                        return {"status": "warning", "policy": pol,
-                                "message": verdict.shopper_note or "This may not match what you asked for."}
-                    policy.audit(conn, session_id=cart["session_id"], user_id=user, request_id=request_id,
-                                 actor="shopper", action="reserve_and_order",
-                                 d=d.model_copy(update={"decision": "allow", "reason": "shopper ordered despite the "
-                                                        f"guard model's warning: {verdict.reason}"}),
-                                 extra={"cart_id": cart_id, "accepted_warning": verdict.model_dump()})
-                ctx.grants.add(("reserve_and_order", cart_id))
-                out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=body.idempotency_key)
-                root.update(output=out.model_dump())
-                if out.status == "placed":
-                    _remember_choice(conn, cart_id, cart["session_id"], user)
-                if out.status in ("placed", "already_placed"):
-                    return {"status": out.status, "order_id": out.order_id, "policy": pol,
-                            "message": f"Order {out.order_id} placed, cash on delivery."}
-                if out.status == "not_open":
-                    return {"status": "blocked", "message": "This cart is no longer open.", "policy": pol}
-            conn.commit()
-            nxt = _next_best(conn, cart_id, today)
-            return {"status": "out_of_stock", "policy": pol, "next_best": nxt,
-                    "message": "Just sold out." + (" Here is the next best option that still passes every rule."
-                                                   if nxt else " No other option from this search is still available.")}
+        out = checkout.place(conn, cart_id, user, body.idempotency_key, body.accept_warning)
+    if out is None:
+        raise HTTPException(404, "No such cart")
+    return out
 
 
 # ---------------------------------------------------------------- review queue (T3, human)
@@ -531,7 +425,8 @@ def decide(item_id: int, body: DecideIn, user: User):
             ctx = Ctx(conn=conn, today=date.today(), request_id=item["request_id"] or "", session_id=item["session_id"] or "",
                       user_id=item["user_id"] or "")
             ctx.grants.add(("reserve_and_order", cart_id))  # a human approved this exact cart
-            out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=f"review-{item_id}-{cart_id}")
+            out = invoke("reserve_and_order", ctx, cart_id=cart_id, idempotency_key=f"review-{item_id}-{cart_id}",
+                         delivery_address=profile.delivery_address(conn, item["user_id"] or ""))
             result["order"] = out.model_dump()
         conn.commit()
         return result

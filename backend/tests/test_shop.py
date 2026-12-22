@@ -189,3 +189,73 @@ def test_a_pincode_word_is_not_a_colour():
     from app.skills.parse_request.handler import rules_extract
 
     assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
+
+
+# ---------------------------------------------------------------- profile and delivery address
+from tests.test_api import restore_stock  # noqa: E402,F401  (fixture: puts stock back, drops test orders)
+
+
+@pytest.fixture
+def shopper():
+    """A throwaway shopper with no profile yet."""
+    uid = f"test-{uuid.uuid4().hex[:8]}"
+    yield uid, TestClient(app, headers={"Authorization": f"Bearer {auth.issue(uid, f'{uid}@example.com')}"})
+    with connect() as c:
+        c.execute("DELETE FROM profiles WHERE user_id = %s", (uid,))
+        c.commit()
+
+
+ADDRESS = {"full_name": "Asha Rao", "phone": "+91 98765 43210", "line": "Flat 4B, 21 FC Road, Shivajinagar",
+           "city": "pune", "pincode": "411 005"}
+
+
+def test_profile_is_validated_and_normalised(shopper):
+    _, me = shopper
+    assert me.get("/v1/profile").json()["line"] is None
+    for bad, why in [({"phone": "12345"}, "mobile"), ({"pincode": "41100"}, "pincode"), ({"city": "Shimla"}, "Shimla")]:
+        r = me.put("/v1/profile", json=ADDRESS | bad)
+        assert r.status_code == 422 and why in r.text
+    p = me.put("/v1/profile", json=ADDRESS).json()
+    assert (p["phone"], p["city"], p["pincode"], p["source"]) == ("9876543210", "Pune", "411005", "shopper")
+    assert "Pune" in p["cities"]
+
+
+def _cart_for(me, text):
+    evs = [json.loads(line[6:]) for line in me.post("/v1/chat", json={"message": text}).text.splitlines()
+           if line.startswith("data: ")]
+    return next(e for e in evs if e["type"] == "cart")["options"][0]
+
+
+def test_an_order_needs_an_address_and_keeps_it(shopper, restore_stock):
+    _, me = shopper
+    opt = _cart_for(me, "black rectangle frames under Rs 1000")
+    key = str(uuid.uuid4())
+    r = me.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": key}).json()
+    assert r["status"] == "need_address"
+
+    me.put("/v1/profile", json=ADDRESS)
+    eta = me.get(f"/v1/cart/{opt['cart_id']}/eta", params={"city": "Pune"}).json()["eta_days"]
+    r = me.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": key}).json()
+    assert r["status"] == "placed", r["message"]
+    assert r["delivery"]["eta_days"] == eta and "Asha Rao" in r["message"] and "Pune" in r["message"]
+    with connect() as c:
+        o = c.execute("SELECT city, delivery_address FROM orders WHERE order_id = %s", (r["order_id"],)).fetchone()
+    assert o["city"] == "Pune" and o["delivery_address"]["line"] == ADDRESS["line"]
+
+
+def test_an_address_that_misses_the_deadline_is_flagged(shopper, restore_stock):
+    _, me = shopper
+    opt = _cart_for(me, "black rectangle frames under Rs 1000, deliver to Delhi in 2 days")
+    with connect() as c:  # the city this frame's warehouse reaches slowest
+        far = c.execute("SELECT city, days FROM delivery WHERE warehouse_id = %s ORDER BY days DESC LIMIT 1",
+                        (opt["line"]["warehouse_id"],)).fetchone()
+    assert far["days"] > 2
+    me.put("/v1/profile", json=ADDRESS | {"city": far["city"]})
+    r = me.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
+    assert r["status"] == "late" and far["city"] in r["message"]
+
+
+def test_a_pincode_word_is_not_a_colour():
+    from app.skills.parse_request.handler import rules_extract
+
+    assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count

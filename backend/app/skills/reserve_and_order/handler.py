@@ -1,6 +1,7 @@
 import uuid
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from app.config import config
 from app.context import Ctx
@@ -43,6 +44,9 @@ def run(inp: Input, ctx: Ctx) -> Output:
                 if rid is None:
                     raise _OutOfStock(it["product_id"])
             ctx.conn.execute("SELECT place_order(%s, %s, %s)", (order_id, inp.cart_id, inp.idempotency_key))
+            if a := inp.delivery_address:  # same transaction: an order never exists without its address
+                ctx.conn.execute("UPDATE orders SET delivery_address = %s, city = %s WHERE order_id = %s",
+                                 (Jsonb(a), a["city"], order_id))
     except _OutOfStock as e:
         return Output(status="out_of_stock", product_id=e.product_id)
     except psycopg.errors.UniqueViolation:
