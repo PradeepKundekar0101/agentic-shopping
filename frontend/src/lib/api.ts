@@ -305,6 +305,15 @@ export type CatalogPage = {
   options: { shapes: string[]; colors: string[]; frame_types: string[] };
 };
 
+/** Where an order goes. The profile holds it; the assistant can fill it from what the shopper types. */
+export type DeliveryAddress = { full_name: string; phone: string; line: string; city: string; pincode: string };
+export type Profile = { [K in keyof DeliveryAddress]: string | null } & {
+  email: string | null;
+  source: "shopper" | "assistant" | null; // who last changed it
+  updated_at: string | null;
+  cities: string[]; // the cities we deliver to
+};
+
 /** The shopper's slice of the Neo4j context graph. Node ids are "<Label>:<id or name>". */
 export type GraphNode = { id: string; kind: string; props: Record<string, unknown> };
 export type GraphEdge = { source: string; target: string; type: string; props: Record<string, unknown> };
@@ -341,6 +350,9 @@ export const api = {
       `/v1/cart/${encodeURIComponent(cartId)}/confirm`,
       json({ idempotency_key: idempotencyKey, accept_warning: acceptWarning }),
     ),
+  profile: () => request<Profile>("/v1/profile"),
+  saveProfile: (address: DeliveryAddress) =>
+    request<Profile>("/v1/profile", { ...json(address), method: "PUT" }),
   catalog: (sessionId: string | null, offset: number) =>
     request<CatalogPage>(
       `/v1/catalog?limit=24&offset=${offset}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`,

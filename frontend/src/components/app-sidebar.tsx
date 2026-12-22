@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/sidebar";
 import { idFromPath } from "@/components/chat";
 import { KnowledgeGraphPanel } from "@/components/knowledge-graph";
+import { ProfilePanel } from "@/components/profile";
 import { TracesPanel } from "@/components/traces";
 import { api } from "@/lib/api";
 import { emailOf, setToken } from "@/lib/auth";
@@ -98,7 +99,15 @@ export function AppSidebar({ token }: { token: string }) {
       </SidebarContent>
       <SidebarFooter className="border-t-[0.5px] border-lk-border p-3">
         <div className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-xs text-lk-muted">{emailOf(token)}</span>
+          <ProfilePanel
+            email={emailOf(token)}
+            trigger={
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md p-1.5 text-left transition-colors hover:bg-lk-bg-muted focus-visible:ring-2 focus-visible:ring-lk-indigo-border focus-visible:outline-none"
+              />
+            }
+          />
           <Button
             size="icon-sm"
             variant="ghost"

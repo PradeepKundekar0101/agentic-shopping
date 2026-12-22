@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 from pydantic import BaseModel, EmailStr, Field, field_validator  # noqa: E402
 
-from app import auth, face, graph, guard, policy, search_index, tracing  # noqa: E402
+from app import auth, face, graph, guard, policy, profile, search_index, tracing  # noqa: E402
 from app.config import config  # noqa: E402
 from app.context import Ctx  # noqa: E402
 from app.db import connect, vocab  # noqa: E402
@@ -327,6 +327,42 @@ def product(product_id: str, user: User):
     if not row:
         raise HTTPException(404, "No such product")
     return row
+
+
+# ---------------------------------------------------------------- profile (delivery address)
+class ProfileIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=80)
+    phone: str = Field(max_length=20)
+    line: str = Field(min_length=5, max_length=200)
+    city: str = Field(max_length=60)
+    pincode: str = Field(max_length=10)
+
+
+def _profile_out(conn, user: str) -> dict:
+    email = conn.execute("SELECT email FROM users WHERE user_id = %s", (user,)).fetchone()
+    return profile.get(conn, user) | {"email": email["email"] if email else None, "cities": vocab()["cities"]}
+
+
+@app.get("/v1/profile")
+def get_profile(user: User):
+    with connect() as conn:
+        return _profile_out(conn, user)
+
+
+@app.put("/v1/profile")
+def put_profile(body: ProfileIn, user: User):
+    fields = {"full_name": body.full_name.strip(), "line": body.line.strip(), "phone": profile.phone(body.phone),
+              "pincode": profile.pincode(body.pincode), "city": profile.city(body.city)}
+    if not fields["phone"]:
+        raise HTTPException(422, "Enter a 10-digit mobile number.")
+    if not fields["pincode"]:
+        raise HTTPException(422, "Enter a 6-digit pincode.")
+    if not fields["city"]:
+        raise HTTPException(422, f"We don't deliver to {body.city.strip()} yet.")
+    with connect() as conn:
+        profile.save(conn, user, fields, source="shopper")
+        conn.commit()
+        return _profile_out(conn, user)
 
 
 # ---------------------------------------------------------------- confirm (HITL for T2)

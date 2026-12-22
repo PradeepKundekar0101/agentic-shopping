@@ -154,3 +154,38 @@ def test_a_pincode_word_is_not_a_colour():
     from app.skills.parse_request.handler import rules_extract
 
     assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
+
+
+# ---------------------------------------------------------------- profile and delivery address
+from tests.test_api import restore_stock  # noqa: E402,F401  (fixture: puts stock back, drops test orders)
+
+
+@pytest.fixture
+def shopper():
+    """A throwaway shopper with no profile yet."""
+    uid = f"test-{uuid.uuid4().hex[:8]}"
+    yield uid, TestClient(app, headers={"Authorization": f"Bearer {auth.issue(uid, f'{uid}@example.com')}"})
+    with connect() as c:
+        c.execute("DELETE FROM profiles WHERE user_id = %s", (uid,))
+        c.commit()
+
+
+ADDRESS = {"full_name": "Asha Rao", "phone": "+91 98765 43210", "line": "Flat 4B, 21 FC Road, Shivajinagar",
+           "city": "pune", "pincode": "411 005"}
+
+
+def test_profile_is_validated_and_normalised(shopper):
+    _, me = shopper
+    assert me.get("/v1/profile").json()["line"] is None
+    for bad, why in [({"phone": "12345"}, "mobile"), ({"pincode": "41100"}, "pincode"), ({"city": "Shimla"}, "Shimla")]:
+        r = me.put("/v1/profile", json=ADDRESS | bad)
+        assert r.status_code == 422 and why in r.text
+    p = me.put("/v1/profile", json=ADDRESS).json()
+    assert (p["phone"], p["city"], p["pincode"], p["source"]) == ("9876543210", "Pune", "411005", "shopper")
+    assert "Pune" in p["cities"]
+
+
+def test_a_pincode_word_is_not_a_colour():
+    from app.skills.parse_request.handler import rules_extract
+
+    assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
