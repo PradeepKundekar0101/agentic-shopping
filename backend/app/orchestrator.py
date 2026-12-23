@@ -15,7 +15,7 @@ from datetime import date
 
 from psycopg.types.json import Jsonb
 
-from app import graph, search_index, tracing, verifier_agent
+from app import graph, profile, search_index, tracing, verifier_agent
 from app.context import BudgetExceeded, Ctx, short
 from app.db import connect
 from app.models import Constraints, Line, Rx
@@ -240,6 +240,10 @@ class Turn:
             c, how = merge(prev, parsed.constraints)
             self.changed = how.removeprefix("changed: ").split(", ") if how.startswith("changed: ") else []
             summary, notes = f"{parsed.parser}; {how}", parsed.notes
+            if parsed.contact:  # delivery details the shopper typed: the profile, never the graph
+                at = {"city": c.city} if c.city and ({"line", "pincode"} & parsed.contact.keys()) else {}
+                profile.save(conn, self.user_id, parsed.contact | at, source="assistant")
+                summary += "; saved your delivery details"
         self.result["constraints"] = c.model_dump(mode="json")
         yield self._step("PARSE", t0, "ok", summary,
                          {"constraints": _set_fields(c) | {"injection_flags": c.injection_flags,
@@ -307,6 +311,11 @@ class Turn:
                 ctx.fallbacks.append(f"graph: {type(e).__name__}, no memory")
                 yield self._step("MEMORY", t0, "skip", "graph unavailable, working without memory")
 
+        # Delivery times for where the shopper lives, until they name another city. After the questions above, so
+        # a saved address never makes "hi" look like a request.
+        if not c.city and not c.unknown_city and (home := profile.get(conn, self.user_id)["city"]):
+            c.city = home
+            self.result["constraints"] = c.model_dump(mode="json")
         # The session keeps its filters; a frame picked in the shop is checked on everything but its looks.
         session_c, c = c, _picked(c) if self.product_id else c
 

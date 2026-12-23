@@ -123,6 +123,7 @@ export function Chat() {
         // the turn is saved by now; the stream itself ends later, after the review
         void qc.invalidateQueries({ queryKey: ["sessions"] });
         void qc.invalidateQueries({ queryKey: ["catalog"] }); // the shop follows the new filters
+        void qc.invalidateQueries({ queryKey: ["profile"] }); // the assistant may have saved delivery details
       }
       setTurns((ts) => {
         const last = { ...ts[ts.length - 1] };

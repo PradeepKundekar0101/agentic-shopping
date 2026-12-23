@@ -21,6 +21,8 @@ FACE_SHAPE_RE = re.compile(r"\b(round|square|oval|heart|oblong)(?:[- ]?shaped)?\
 UNSURE_RE = re.compile(r"\bnot sure\b|\bdon'?t know\b|\bno idea\b|\bskip\b|\bpata nahi\b")
 CUSTOMER_ID = re.compile(r"\b[A-Z]{2,5}-C\d{4,}\b")
 COUPON = re.compile(r"\b(?:OFF|COUPON|PROMO)-[A-Z0-9-]+\b", re.I)
+PHONE = re.compile(r"(?<![\d.])(?:\+?91[\s-]?|0)?([6-9]\d{4}[\s-]?\d{5})(?![\d.])")
+PINCODE = re.compile(r"(?<![\d.])([1-9]\d{2}\s?\d{3})(?![\d.])")
 
 # Hindi / Hinglish words the rules parser understands (the model handles everything else).
 HINGLISH = {
@@ -41,7 +43,9 @@ Words about the shopper's own face ("round face", "wide face") go in face / face
 Words the shopper rejects ("no round frames", "not black", "gol nahi") go in avoid, not in shapes/colors.
 Only fill a field when the message states it. Never guess or infer a number: budget, days and power values
 must come from the message. "3k" means 3000. "by Friday" sets deliver_by_weekday. Customer ids and
-coupon codes are read by code, so ignore them. Set confident=false if you had to guess."""
+coupon codes are read by code, so ignore them. Set confident=false if you had to guess.
+If the shopper gives their delivery address, put the house/flat, street and area in delivery_line (the city goes
+in city; phone numbers and pincodes are read by code) and the name to deliver to in delivery_name."""
 
 
 def _number_stated(n: float, text: str) -> bool:
@@ -203,10 +207,28 @@ def normalize(e: Extraction, text: str, today: date) -> tuple[Constraints, list[
     return c, notes
 
 
+def contact(e: Extraction, text: str) -> dict[str, str]:
+    """Delivery details from the message. Phone and pincode are read by code; the model's name and address count
+    only if every word of them is in the text, so an invented address is dropped."""
+    from app import profile
+
+    said = set(re.findall(r"\w+", text.lower()))
+    stated = lambda s: bool(s.strip()) and set(re.findall(r"\w+", s.lower())) <= said  # noqa: E731
+    out = {"full_name": e.delivery_name.strip()[:80] if stated(e.delivery_name) else "",
+           "line": e.delivery_line.strip()[:200] if stated(e.delivery_line) else ""}
+    if m := PHONE.search(text):
+        out["phone"] = profile.phone(m.group(1)) or ""
+    # six digits are a pincode only next to an address, or when called one ("pin 411001")
+    if (out["line"] or re.search(r"\bpin\s*(code)?\b", text, re.I)) and (m := PINCODE.search(text)):
+        out["pincode"] = profile.pincode(m.group(1)) or ""
+    return {k: v for k, v in out.items() if v}
+
+
 def run(inp: Input, ctx: Ctx) -> Output:
     if inp.canned:
-        c, notes = normalize(rules_extract(inp.text), inp.text, inp.today)
-        return Output(constraints=c, parser="rules", notes=notes)
+        e = rules_extract(inp.text)
+        c, notes = normalize(e, inp.text, inp.today)
+        return Output(constraints=c, parser="rules", notes=notes, contact=contact(e, inp.text))
     user = f"<request>\n{inp.text}\n</request>"
     system = SYSTEM.format(**{k: ", ".join(vocab()[k]) for k in ("shapes", "frame_types", "colors")})
     parser = "model_small"
@@ -222,4 +244,4 @@ def run(inp: Input, ctx: Ctx) -> Output:
         e, parser = rules_extract(inp.text), "rules"
         ctx.fallbacks.append("parse_request: rules parser")
     c, notes = normalize(e, inp.text, inp.today)
-    return Output(constraints=c, parser=parser, notes=notes)
+    return Output(constraints=c, parser=parser, notes=notes, contact=contact(e, inp.text))
