@@ -96,22 +96,55 @@ def test_buy_picks_the_frame_the_shopper_named(said, expected):
     assert sorted(o["cart_id"] for o in ranked) == ["C-0", "C-1", "C-2"]
 
 
-def test_buy_by_part_of_the_name_asks_the_ui_to_confirm_that_cart():
-    def chat(message, sid=None):
-        r = client.post("/v1/chat", json={"message": message, "session_id": sid})
-        return [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+def _turn(client_, message, sid=None):
+    r = client_.post("/v1/chat", json={"message": message, "session_id": sid})
+    evs = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+    return evs, next(e["text"] for e in evs if e["type"] == "message")
 
-    first = chat("black rectangle frames under Rs 1000")
-    shown = next(e for e in first if e["type"] == "cart")["options"]
+
+def _orders(cart_id):
+    with connect() as c:
+        return c.execute("SELECT count(*) AS n FROM orders WHERE cart_id = %s", (cart_id,)).fetchone()["n"]
+
+
+def test_buy_by_part_of_the_name_asks_then_yes_places_it(restore_stock):
+    first, _ = _turn(client, "black rectangle frames under Rs 1000")
+    sid, shown = first[0]["session_id"], next(e for e in first if e["type"] == "cart")["options"]
     target = shown[-1]
     words = [w for w in target["line"]["product_name"].split()
              if not all(w in o["line"]["product_name"].split() for o in shown)][:2]  # a part only it has
-    second = chat(f"go ahead and buy the {' '.join(words)}", first[0]["session_id"])
-    cart = next(e for e in second if e["type"] == "cart")
-    assert cart["confirm_cart_id"] == target["cart_id"] and cart["options"][0]["cart_id"] == target["cart_id"]
-    with connect() as c:  # asking opens a confirmation; only the shopper's tap places an order
-        assert c.execute("SELECT count(*) AS n FROM orders WHERE cart_id = %s", (target["cart_id"],)).fetchone()["n"] == 0
+    evs, msg = _turn(client, f"go ahead and buy the {' '.join(words)}", sid)
+    cart = next(e for e in evs if e["type"] == "cart")
+    assert cart["options"][0]["cart_id"] == target["cart_id"]
+    assert "Shall I place the order?" in msg and "Dev Shopper" in msg and cart["choices"][0] == "Yes, place the order"
+    assert _orders(target["cart_id"]) == 0  # asking is not ordering
 
+    evs, msg = _turn(client, "Yes, place the order", sid)
+    assert msg.startswith("Done! Order") and _orders(target["cart_id"]) == 1
+    assert any(e["type"] == "step" and e["step"] == "ORDER" and e["status"] == "ok" for e in evs)
+
+
+@pytest.mark.parametrize("said, index", [("Buy iot", 0), ("buy the second one", 1), ("pehla wala kharido", 0),
+                                         ("buy the last one", -1)])
+def test_buy_understands_typos_and_positions(said, index):
+    first, _ = _turn(client, "black rectangle frames under Rs 1000")
+    shown = next(e for e in first if e["type"] == "cart")["options"]
+    evs, msg = _turn(client, said, first[0]["session_id"])
+    assert "Shall I place the order?" in msg, msg
+    assert next(e for e in evs if e["type"] == "cart")["options"][0]["cart_id"] == shown[index]["cart_id"]
+
+
+def test_no_does_not_place_and_an_address_is_asked_for_first(shopper):
+    _, me = shopper
+    first, _ = _turn(me, "black rectangle frames under Rs 1000")
+    sid, best = first[0]["session_id"], next(e for e in first if e["type"] == "cart")["options"][0]
+    _, msg = _turn(me, "buy it", sid)
+    assert "Where should I deliver" in msg and "pincode" in msg  # no address yet
+    _, msg = _turn(me, "Asha, 21 FC Road Shivajinagar, Pune, pin 411005, 9876543210", sid)
+    # the rules parser cannot read the street; the model can. Either way it asks again, never searches again.
+    assert "Where should I deliver" in msg or "Shall I place the order?" in msg
+    _, msg = _turn(me, "no", sid)
+    assert "haven't placed it" in msg and _orders(best["cart_id"]) == 0
 
 def _chat(message, sid=None):
     r = client.post("/v1/chat", json={"message": message, "session_id": sid})
@@ -148,117 +181,6 @@ def test_a_bare_yes_does_not_answer_the_power_question():
     sid = _power_question()
     q = next(e for e in _chat("yes", sid) if e["type"] in ("cart", "no_cart", "clarify"))
     assert q["type"] == "clarify" and "power" in q["question"].lower()
-
-
-def test_a_pincode_word_is_not_a_colour():
-    from app.skills.parse_request.handler import rules_extract
-
-    assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
-
-
-# ---------------------------------------------------------------- profile and delivery address
-from tests.test_api import restore_stock  # noqa: E402,F401  (fixture: puts stock back, drops test orders)
-
-
-@pytest.fixture
-def shopper():
-    """A throwaway shopper with no profile yet."""
-    uid = f"test-{uuid.uuid4().hex[:8]}"
-    yield uid, TestClient(app, headers={"Authorization": f"Bearer {auth.issue(uid, f'{uid}@example.com')}"})
-    with connect() as c:
-        c.execute("DELETE FROM profiles WHERE user_id = %s", (uid,))
-        c.commit()
-
-
-ADDRESS = {"full_name": "Asha Rao", "phone": "+91 98765 43210", "line": "Flat 4B, 21 FC Road, Shivajinagar",
-           "city": "pune", "pincode": "411 005"}
-
-
-def test_profile_is_validated_and_normalised(shopper):
-    _, me = shopper
-    assert me.get("/v1/profile").json()["line"] is None
-    for bad, why in [({"phone": "12345"}, "mobile"), ({"pincode": "41100"}, "pincode"), ({"city": "Shimla"}, "Shimla")]:
-        r = me.put("/v1/profile", json=ADDRESS | bad)
-        assert r.status_code == 422 and why in r.text
-    p = me.put("/v1/profile", json=ADDRESS).json()
-    assert (p["phone"], p["city"], p["pincode"], p["source"]) == ("9876543210", "Pune", "411005", "shopper")
-    assert "Pune" in p["cities"]
-
-
-def test_a_pincode_word_is_not_a_colour():
-    from app.skills.parse_request.handler import rules_extract
-
-    assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
-
-
-# ---------------------------------------------------------------- profile and delivery address
-from tests.test_api import restore_stock  # noqa: E402,F401  (fixture: puts stock back, drops test orders)
-
-
-@pytest.fixture
-def shopper():
-    """A throwaway shopper with no profile yet."""
-    uid = f"test-{uuid.uuid4().hex[:8]}"
-    yield uid, TestClient(app, headers={"Authorization": f"Bearer {auth.issue(uid, f'{uid}@example.com')}"})
-    with connect() as c:
-        c.execute("DELETE FROM profiles WHERE user_id = %s", (uid,))
-        c.commit()
-
-
-ADDRESS = {"full_name": "Asha Rao", "phone": "+91 98765 43210", "line": "Flat 4B, 21 FC Road, Shivajinagar",
-           "city": "pune", "pincode": "411 005"}
-
-
-def test_profile_is_validated_and_normalised(shopper):
-    _, me = shopper
-    assert me.get("/v1/profile").json()["line"] is None
-    for bad, why in [({"phone": "12345"}, "mobile"), ({"pincode": "41100"}, "pincode"), ({"city": "Shimla"}, "Shimla")]:
-        r = me.put("/v1/profile", json=ADDRESS | bad)
-        assert r.status_code == 422 and why in r.text
-    p = me.put("/v1/profile", json=ADDRESS).json()
-    assert (p["phone"], p["city"], p["pincode"], p["source"]) == ("9876543210", "Pune", "411005", "shopper")
-    assert "Pune" in p["cities"]
-
-
-def _cart_for(me, text):
-    evs = [json.loads(line[6:]) for line in me.post("/v1/chat", json={"message": text}).text.splitlines()
-           if line.startswith("data: ")]
-    return next(e for e in evs if e["type"] == "cart")["options"][0]
-
-
-def test_an_order_needs_an_address_and_keeps_it(shopper, restore_stock):
-    _, me = shopper
-    opt = _cart_for(me, "black rectangle frames under Rs 1000")
-    key = str(uuid.uuid4())
-    r = me.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": key}).json()
-    assert r["status"] == "need_address"
-
-    me.put("/v1/profile", json=ADDRESS)
-    eta = me.get(f"/v1/cart/{opt['cart_id']}/eta", params={"city": "Pune"}).json()["eta_days"]
-    r = me.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": key}).json()
-    assert r["status"] == "placed", r["message"]
-    assert r["delivery"]["eta_days"] == eta and "Asha Rao" in r["message"] and "Pune" in r["message"]
-    with connect() as c:
-        o = c.execute("SELECT city, delivery_address FROM orders WHERE order_id = %s", (r["order_id"],)).fetchone()
-    assert o["city"] == "Pune" and o["delivery_address"]["line"] == ADDRESS["line"]
-
-
-def test_an_address_that_misses_the_deadline_is_flagged(shopper, restore_stock):
-    _, me = shopper
-    opt = _cart_for(me, "black rectangle frames under Rs 1000, deliver to Delhi in 2 days")
-    with connect() as c:  # the city this frame's warehouse reaches slowest
-        far = c.execute("SELECT city, days FROM delivery WHERE warehouse_id = %s ORDER BY days DESC LIMIT 1",
-                        (opt["line"]["warehouse_id"],)).fetchone()
-    assert far["days"] > 2
-    me.put("/v1/profile", json=ADDRESS | {"city": far["city"]})
-    r = me.post(f"/v1/cart/{opt['cart_id']}/confirm", json={"idempotency_key": str(uuid.uuid4())}).json()
-    assert r["status"] == "late" and far["city"] in r["message"]
-
-
-def test_a_pincode_word_is_not_a_colour():
-    from app.skills.parse_request.handler import rules_extract
-
-    assert rules_extract("pin 411005, red frames").colors == ["red"]  # "pin" is not "pink"; exact short words count
 
 
 # ---------------------------------------------------------------- profile and delivery address

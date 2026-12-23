@@ -8,14 +8,15 @@ Yields events for the UI (see the API contract in main.py). Never returns a cart
 
 import logging
 import re
+from difflib import get_close_matches
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, timedelta
 
 from psycopg.types.json import Jsonb
 
-from app import graph, profile, search_index, tracing, verifier_agent
+from app import checkout, graph, profile, search_index, tracing, verifier_agent
 from app.context import BudgetExceeded, Ctx, short
 from app.db import connect
 from app.models import Constraints, Line, Rx
@@ -57,6 +58,11 @@ BUY = re.compile(r"\b(buy|purchase|checkout|place (?:the |my |an |this )?order|o
                  r"book (?:it|this|that))\b", re.I)
 
 
+# Answers to "Shall I place the order?"
+PLACE = YES | {"yes, place the order", "yes place the order", "place it", "place the order", "place it anyway",
+               "confirm", "confirmed", "order it", "order karo", "haan, order karo", "yes place it", "yes, place it"}
+NO = {"no", "nope", "not now", "nahi", "nahin", "na", "cancel", "don't", "dont", "no thanks", "not yet", "later",
+      "rehne do", "mat karo", "stop", "leave it"}
 # Words that ask to buy without naming a frame: "go ahead and buy it" means the best match on screen.
 FILLER = {"go", "ahead", "and", "please", "pls", "the", "it", "this", "that", "one", "me", "for", "i", "want", "to",
           "a", "now", "just", "ok", "okay", "yes", "haan", "pair", "frame", "frames", "glasses", "chashma", "kar", "karo",
@@ -64,10 +70,24 @@ FILLER = {"go", "ahead", "and", "please", "pls", "the", "it", "this", "that", "o
           "lelo", "same", "wala", "wali", "wale", "kharido", "kharid", "kharidna", "chahiye"}
 
 
-def _named(text: str, options: list[dict]) -> tuple[list[dict], dict | None]:
+ORDINALS = {"first": 0, "1st": 0, "pehla": 0, "pehle": 0, "pehli": 0, "second": 1, "2nd": 1, "doosra": 1,
+            "dusra": 1, "doosri": 1, "third": 2, "3rd": 2, "teesra": 2, "tisra": 2, "teesri": 2, "last": -1}
+
+
+def _filler(w: str) -> bool:
+    """A word that names no frame, typos included ("buy iot", "plz")."""
+    return w in FILLER or len(w) <= 6 and bool(get_close_matches(w, FILLER, n=1, cutoff=0.75))
+
+
+def _named(text: str, options: list[dict], default: str | None = None) -> tuple[list[dict], dict | None]:
     """Which cart the shopper meant: options re-ordered with it first, and it, or None when it is unclear.
-    A word every option shares ("Eyeglasses") tells nothing; a tie or an unmatched name is unclear."""
+    "The second one" counts in the order shown. A word every option shares ("Eyeglasses") tells nothing; a tie
+    or an unmatched name is unclear. Nothing named means `default` (the cart being confirmed), else the best."""
+    options = sorted(options, key=lambda o: o.get("rank", 0))  # the order the shopper sees
     said = set(re.findall(r"\w+", text.lower()))
+    first = lambda pick: ([pick, *[o for o in options if o is not pick]], pick)  # noqa: E731
+    if (hits := [ORDINALS[w] for w in said if w in ORDINALS]) and -len(options) <= hits[0] < len(options):
+        return first(options[hits[0]])
     names = [set(re.findall(r"\w+", o["line"]["product_name"].lower())) for o in options]
     common = set.intersection(*names) if len(names) > 1 else set()
 
@@ -80,8 +100,10 @@ def _named(text: str, options: list[dict]) -> tuple[list[dict], dict | None]:
     if top > 0:
         clear = len(order) == 1 or top > score(order[1])
         return ranked, ranked[0] if clear else None
-    # "buy it": every word is filler or shared by all options, so they mean the best match; anything else is unclear
-    return ranked, ranked[0] if not said - FILLER - common else None
+    # "buy it": every word is filler or shared by all options, so they mean the cart in question
+    if any(not _filler(w) for w in said - common):
+        return ranked, None
+    return first(next((o for o in options if o["cart_id"] == default), options[0]))
 
 
 def _set_fields(c: Constraints) -> dict:
@@ -213,6 +235,7 @@ class Turn:
         last = conn.execute("SELECT outcome, result FROM turns WHERE session_id = %s ORDER BY id DESC LIMIT 1",
                             (self.session_id,)).fetchone()
         last_result = (last["result"] or {}) if last else {}
+        pending = last_result.get("pending_order")  # we asked "Shall I place the order?" last turn
         offered = last_result.get("relax_updates") or {}
         said = " ".join(self.text.lower().split()).strip(" .!")
         picked = (self.text.strip() if self.text.strip() in offered
@@ -227,10 +250,23 @@ class Turn:
             c = Constraints.model_validate(prev.model_dump(mode="json") | offered[picked])  # rebuilds nested values
             summary, notes = f"applied suggestion: {picked}", []
             self.changed = list(offered[picked])
+        elif prev and pending and said in NO:
+            self.result["constraints"] = prev.model_dump(mode="json")
+            yield self._step("PARSE", t0, "ok", "said not to place the order")
+            return (yield from self._order_reply(last_result, "Okay, I haven't placed it. Say buy whenever you're ready."))
+        elif prev and pending and pending["awaiting"] == "confirm" and said in PLACE:
+            self.result["constraints"] = prev.model_dump(mode="json")
+            yield self._step("PARSE", t0, "ok", "confirmed the order in chat")
+            return (yield from self._place(ctx, last_result, pending))
         elif prev and last and last["outcome"] == "cart" and BUY.search(self.text):
             self.result["constraints"] = prev.model_dump(mode="json")
             yield self._step("PARSE", t0, "ok", "asked to buy the cart on screen")
-            return (yield from self._reshow(last_result))
+            options, pick = _named(self.text, last_result["options"], (pending or {}).get("cart_id"))
+            if not pick:
+                return (yield from self._order_reply(
+                    {**last_result, "options": options}, "Which one should I order?",
+                    [f"Buy the {w} one" for w in ("first", "second", "third")[:len(options)]]))
+            return (yield from self._ask_to_confirm(ctx, {**last_result, "options": options}, pick))
         else:
             # Our own words (a choice we offered, a face photo's reading): the rules parser reads them exactly,
             # so the turn skips the model call.
@@ -244,6 +280,13 @@ class Turn:
                 at = {"city": c.city} if c.city and ({"line", "pincode"} & parsed.contact.keys()) else {}
                 profile.save(conn, self.user_id, parsed.contact | at, source="assistant")
                 summary += "; saved your delivery details"
+            # Waiting on an order and the message only gives an address: ask again with it, don't search again.
+            if pending and set(self.changed) <= {"nothing", "city"} and (parsed.contact or pending["awaiting"] == "address"):
+                self.result["constraints"] = c.model_dump(mode="json")
+                yield self._step("PARSE", t0, "ok", summary)
+                pick = next((o for o in last_result["options"] if o["cart_id"] == pending["cart_id"]), None)
+                if pick:
+                    return (yield from self._ask_to_confirm(ctx, last_result, pick))
         self.result["constraints"] = c.model_dump(mode="json")
         yield self._step("PARSE", t0, "ok", summary,
                          {"constraints": _set_fields(c) | {"injection_flags": c.injection_flags,
@@ -489,21 +532,66 @@ class Turn:
                "requires_confirmation": True, "coupon_notes": self.result.get("coupon_notes", []),
                "choices": self.result.get("choices", [])}
 
-    def _reshow(self, last: dict) -> Iterator[dict]:
-        """The shopper asked to buy: show the same verified cart, the one they named first, and ask the UI to open
-        its confirmation for it. Nothing is ordered here: the shopper still taps Place COD order, and that re-runs
-        the policy engine on fresh data, so an older cart is still checked before any write."""
-        options, pick = _named(self.text, last["options"])
-        if pick:
-            best = pick["line"]
-            msg = (f"Here is {_b(best['product_name'])} ({_b(_inr(best['total']))}). Tap Place COD order to buy it, cash on "
-                   "delivery. I only place an order after you confirm it.")
-        else:
-            msg = "Which one should I order? Say its name, or tap Place COD order on the one you want."
-        self.result.update(outcome="cart", message=msg, options=options, gate=last.get("gate"))
-        yield {"type": "cart", "options": options, "gate": last.get("gate"), "tier": "T2",
-               "requires_confirmation": True, "coupon_notes": last.get("coupon_notes", []),
-               "confirm_cart_id": pick["cart_id"] if pick else None}
+    def _order_reply(self, last: dict, msg: str, choices: list[str] | None = None,
+                     pending: dict | None = None) -> Iterator[dict]:
+        """A reply about ordering the cart on screen: the same verified options stay pinned."""
+        self.result.update(outcome="cart", message=msg, options=last["options"], gate=last.get("gate"),
+                           choices=choices or [], pending_order=pending)
+        yield {"type": "cart", "options": last["options"], "gate": last.get("gate"), "tier": "T2",
+               "requires_confirmation": True, "coupon_notes": last.get("coupon_notes", []), "choices": choices or []}
+
+    def _ask_to_confirm(self, ctx: Ctx, last: dict, pick: dict, note: str = "",
+                        accept_warning: bool = False) -> Iterator[dict]:
+        """Name the frame and where it goes, and ask before ordering. Nothing is placed until the shopper says yes;
+        then checkout runs the same checks as the Place COD order button."""
+        line, cart_id = pick["line"], pick["cart_id"]
+        name = _b(line["product_name"])
+        address = profile.delivery_address(ctx.conn, self.user_id)
+        if address is None:
+            have = profile.get(ctx.conn, self.user_id)
+            missing = [w for f, w in (("full_name", "name"), ("line", "house and street"), ("city", "city"),
+                                      ("pincode", "pincode"), ("phone", "mobile number")) if not have[f]]
+            return (yield from self._order_reply(
+                last, f"{note}Where should I deliver {name}? Send your {words(missing)}, for example "
+                      "\"Asha Rao, 21 FC Road, Shivajinagar, Pune 411005, 9876543210\".",
+                ["Not now"], {"cart_id": cart_id, "awaiting": "address", "asked_in": self.request_id}))
+        eta = checkout.eta_to(ctx.conn, cart_id, address["city"])
+        details = ", ".join(x for x in (line.get("frame_shape"), line.get("frame_color"),
+                                        line.get("frame_size") and f"{line['frame_size']} size") if x)
+        lens = f"with {line['lens_name']} lenses" if line.get("lens_id") else "frame only"
+        offer = f", after {_b(_inr(line['discount']))} off with {line['offer_id']}" if line.get("offer_id") else ""
+        when = (f"arrives by {_b((self.today + timedelta(days=eta)).strftime('%A, %-d %B'))} ({days(eta)})"
+                if eta is not None else "we will confirm the delivery date")
+        msg = (f"{note}Ready to order {name} ({details}), {lens}, for {_b(_inr(line['total']))}{offer}. "
+               f"It goes to {_b(address['full_name'])}, {address['line']}, {address['city']} {address['pincode']} "
+               f"and {when}. You pay in cash on delivery.\n\n"
+               + ("Shall I place it anyway?" if accept_warning else "Shall I place the order?")
+               + " To deliver somewhere else, type the new address.")
+        yield from self._order_reply(
+            {**last, "options": [pick, *[o for o in last["options"] if o["cart_id"] != cart_id]]}, msg,
+            ["Place it anyway" if accept_warning else "Yes, place the order", "Not now"],
+            {"cart_id": cart_id, "awaiting": "confirm", "asked_in": self.request_id, "accept_warning": accept_warning})
+
+    def _place(self, ctx: Ctx, last: dict, pending: dict) -> Iterator[dict]:
+        """The shopper said yes in chat: place it through checkout, on its own connection and transaction."""
+        t0 = time.perf_counter()
+        with connect() as conn:
+            out = checkout.place(conn, pending["cart_id"], self.user_id, f"chat-{pending['asked_in']}-{pending['cart_id']}",
+                                 accept_warning=pending.get("accept_warning", False), today=self.today)
+        status = (out or {}).get("status", "blocked")
+        yield self._step("ORDER", t0, "ok" if status in ("placed", "already_placed") else "fail",
+                         f"{status}: {(out or {}).get('message', 'not your cart')}")
+        pick = next((o for o in last["options"] if o["cart_id"] == pending["cart_id"]), None)
+        if status in ("placed", "already_placed"):
+            self.result["order"] = {"order_id": out["order_id"], "cart_id": pending["cart_id"]}
+            return (yield from self._order_reply(last, f"Done! {out['message']}"))
+        if status == "warning" and pick:  # the guard model's doubt: say it, and let the shopper decide
+            return (yield from self._ask_to_confirm(ctx, last, pick, f"{out['message']} ", accept_warning=True))
+        if status in ("need_address", "late") and pick:
+            return (yield from self._order_reply(
+                last, f"{out['message']} Type a new address and I'll check it.", ["Not now"],
+                {**pending, "awaiting": "address", "asked_in": self.request_id}))
+        yield from self._order_reply(last, (out or {}).get("message", "I couldn't place that order."))
 
     def _review(self, ctx: Ctx, root, line: Line, gate, reply: str) -> dict:
         """Verifier agent: soft-fit findings on a gate-passed cart. Recorded, never blocking, so it runs after the

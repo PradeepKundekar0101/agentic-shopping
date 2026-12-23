@@ -473,5 +473,5 @@ def test_buy_that_reshows_the_cart_instead_of_searching(no_model, conn):
     cart = next(e for e in second if e["type"] == "cart")
     assert {o["cart_id"] for o in cart["options"]} == {o["cart_id"] for o in shown}
     assert cart["options"][0]["cart_id"] == shown[-1]["cart_id"]  # the one they named comes first
-    assert "Tap Place COD order" in next(e for e in second if e["type"] == "message")["text"]
+    assert "Shall I place the order?" in next(e for e in second if e["type"] == "message")["text"]
     assert [e["step"] for e in second if e["type"] == "step"] == ["PARSE"]
